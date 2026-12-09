@@ -1,0 +1,2749 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>オーケストラ練習スタジオ — 楽譜書き込み・チューナー・メトロノーム・録音</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;600;700&display=swap');
+
+    :root {
+      --bg-canvas: #e9edf4;
+      --accent: #4f46e5;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: 'Inter', 'Noto Sans JP', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg-canvas);
+      color: #0f172a;
+      overflow: hidden;
+    }
+
+    /* Custom slim scrollbars */
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+
+    .annot-canvas.draw-active {
+      touch-action: none;
+      cursor: crosshair;
+    }
+    .annot-canvas.stamp-active {
+      touch-action: none;
+      cursor: copy;
+    }
+    .annot-canvas.text-active {
+      touch-action: none;
+      cursor: text;
+    }
+    .annot-canvas.eraser-active {
+      touch-action: none;
+      cursor: cell;
+    }
+    .annot-canvas.pan-active {
+      touch-action: pan-y;
+      cursor: pointer;
+    }
+
+    @keyframes turnFlash {
+      0% { opacity: 0.75; transform: scale(1); }
+      100% { opacity: 0; transform: scale(1.12); }
+    }
+    .turn-flash {
+      animation: turnFlash 0.28s ease-out forwards;
+    }
+
+    .tool-btn {
+      transition: all 0.15s ease;
+    }
+    .tool-btn.active {
+      background-color: #4f46e5;
+      color: #ffffff;
+      box-shadow: 0 1px 3px rgba(79, 70, 229, 0.35);
+    }
+
+    .beat-dot {
+      transition: transform 0.08s ease, background-color 0.08s ease, box-shadow 0.08s ease;
+    }
+    .beat-dot.active-accent {
+      background-color: #f59e0b;
+      transform: scale(1.3);
+      box-shadow: 0 0 14px rgba(245, 158, 11, 0.75);
+    }
+    .beat-dot.active-normal {
+      background-color: #4f46e5;
+      transform: scale(1.2);
+      box-shadow: 0 0 12px rgba(79, 70, 229, 0.65);
+    }
+
+    .tuner-needle {
+      transition: left 0.07s linear;
+    }
+
+    @keyframes pulseRec {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    .rec-pulse {
+      animation: pulseRec 1.1s infinite ease-in-out;
+    }
+  </style>
+</head>
+<body class="h-screen w-screen overflow-hidden select-none relative bg-[#e9edf4]">
+
+  <!-- COMPACT FLOATING CORNER HUD (Shown when overlay bars are hidden so score gets 100% of screen) -->
+  <div id="compactHud" class="fixed top-2 right-2.5 z-30 flex items-center gap-1.5 transition-opacity duration-200">
+    <button id="hudMetroPill" type="button" class="hidden items-center gap-1 px-2 py-1 rounded-full bg-amber-50/95 backdrop-blur border border-amber-300 text-amber-800 text-[11px] font-bold shadow-sm hover:bg-amber-100 transition">
+      <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping"></span>
+      <span id="hudMetroText">♩=100</span>
+    </button>
+    <button id="hudRecPill" type="button" class="hidden items-center gap-1 px-2 py-1 rounded-full bg-rose-50/95 backdrop-blur border border-rose-300 text-rose-700 text-[11px] font-bold shadow-sm hover:bg-rose-100 transition">
+      <span class="w-1.5 h-1.5 rounded-full bg-rose-600 rec-pulse"></span>
+      <span id="hudRecText">録音中</span>
+    </button>
+    <button id="hudQuickPenBtn" type="button" title="書き込みツールを開く" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/90 hover:bg-white backdrop-blur border border-slate-300/80 text-slate-800 text-xs font-semibold shadow-md transition">
+      <i data-lucide="pencil" class="w-3.5 h-3.5 text-indigo-600"></i>
+      <span class="hidden sm:inline">書き込み</span>
+    </button>
+    <button id="hudQuickToolsBtn" type="button" title="チューナー・メトロノーム・録音を開く" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/90 hover:bg-white backdrop-blur border border-slate-300/80 text-slate-800 text-xs font-semibold shadow-md transition">
+      <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-indigo-600"></i>
+      <span class="hidden sm:inline">練習ツール</span>
+    </button>
+    <button id="hudOpenMenuBtn" type="button" title="メニュー・ツールバーを表示（中央タップでも切替）" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-slate-900/85 hover:bg-slate-900 backdrop-blur text-white text-xs font-semibold shadow-md transition">
+      <i data-lucide="panel-top" class="w-3.5 h-3.5"></i>
+      <span>メニュー</span>
+    </button>
+  </div>
+
+  <!-- COMPACT FLOATING PAGE BADGE (Bottom-right corner when bars hidden) -->
+  <div id="compactPageBadge" class="fixed bottom-2 right-2.5 z-20 px-2.5 py-1 rounded-full bg-slate-900/65 text-white text-[11px] font-semibold backdrop-blur pointer-events-none shadow-sm transition-opacity duration-200">
+    1–2 / 4
+  </div>
+
+  <!-- FLOATING TOP OVERLAY (Header + Annotation Toolbar — slides over score without shrinking it) -->
+  <div id="topOverlayBars" class="fixed top-0 left-0 right-0 z-30 transform -translate-y-full transition-transform duration-200 shadow-lg">
+    <!-- TOP HEADER -->
+    <header class="h-11 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-4 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <div class="w-6 h-6 rounded-md bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+          <i data-lucide="music" class="w-3.5 h-3.5"></i>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-xs sm:text-sm font-bold text-slate-900 truncate leading-tight">オーケストラ練習スタジオ</h1>
+          <p id="docNameLabel" class="text-[10px] text-slate-500 truncate leading-tight">サンプル楽譜（Violin I パート譜）</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5 shrink-0">
+        <!-- Live status pills -->
+        <button id="headerMetroPill" type="button" class="hidden items-center gap-1.5 px-2 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold hover:bg-amber-100 transition">
+          <span class="w-2 h-2 rounded-full bg-amber-500 animate-ping"></span>
+          <span id="headerMetroText">♩=100</span>
+        </button>
+        <button id="headerRecPill" type="button" class="hidden items-center gap-1.5 px-2 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold hover:bg-rose-100 transition">
+          <span class="w-2 h-2 rounded-full bg-rose-600 rec-pulse"></span>
+          <span id="headerRecText">録音中</span>
+        </button>
+
+        <!-- Open PDF / Image -->
+        <input id="fileInput" type="file" accept="application/pdf,image/*" class="hidden" />
+        <button id="openFileBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white text-xs font-medium shadow-sm transition">
+          <i data-lucide="file-up" class="w-3.5 h-3.5"></i>
+          <span>PDFを開く</span>
+        </button>
+
+        <button id="loadSampleBtn" type="button" title="サンプル楽譜に戻す" class="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition">
+          <i data-lucide="book-open" class="w-3.5 h-3.5"></i>
+          <span>サンプル</span>
+        </button>
+
+        <!-- Practice Tools Drawer Toggle -->
+        <button id="toggleToolsBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold transition">
+          <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-indigo-600"></i>
+          <span>練習ツール</span>
+        </button>
+
+        <!-- Hide Bars Button (maximize score view) -->
+        <button id="hideBarsBtn" type="button" title="メニューを隠して楽譜を最大化" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold transition">
+          <i data-lucide="maximize-2" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">閉じる</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- ANNOTATION TOOLBAR -->
+    <div class="bg-white/95 backdrop-blur-md border-b border-slate-200 px-2.5 sm:px-3 py-1 flex flex-wrap items-center justify-between gap-1.5">
+        <!-- Tool Mode Buttons -->
+        <div class="flex items-center gap-1 flex-wrap">
+          <button data-tool="pan" type="button" title="楽譜の左右タッチ・スワイプで譜めくり" class="tool-btn active inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100">
+            <i data-lucide="hand" class="w-3.5 h-3.5"></i>
+            <span class="hidden sm:inline">譜めくり</span>
+          </button>
+          <button data-tool="pen" type="button" title="ペンで書き込む" class="tool-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100">
+            <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+            <span class="hidden sm:inline">ペン</span>
+          </button>
+          <button data-tool="highlighter" type="button" title="蛍光ペン" class="tool-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100">
+            <i data-lucide="highlighter" class="w-3.5 h-3.5"></i>
+            <span class="hidden sm:inline">マーカー</span>
+          </button>
+          <button data-tool="stamp" type="button" title="音楽記号スタンプ" class="tool-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+            <span class="hidden sm:inline">記号</span>
+          </button>
+          <button data-tool="text" type="button" title="テキストメモ" class="tool-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100">
+            <i data-lucide="type" class="w-3.5 h-3.5"></i>
+            <span class="hidden sm:inline">文字</span>
+          </button>
+          <button data-tool="eraser" type="button" title="消しゴム" class="tool-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100">
+            <i data-lucide="eraser" class="w-3.5 h-3.5"></i>
+            <span class="hidden sm:inline">消す</span>
+          </button>
+
+          <div class="w-px h-4 bg-slate-200 mx-0.5 hidden sm:block"></div>
+
+          <!-- Colors -->
+          <div class="flex items-center gap-1" id="colorPalette">
+            <button data-color="#334155" type="button" title="鉛筆グレー" class="color-dot w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-slate-700 border-2 border-white ring-2 ring-indigo-500 transition"></button>
+            <button data-color="#dc2626" type="button" title="赤（ボウイング・注意）" class="color-dot w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-red-600 border-2 border-white ring-1 ring-slate-300 transition"></button>
+            <button data-color="#2563eb" type="button" title="青（強弱・運指）" class="color-dot w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-blue-600 border-2 border-white ring-1 ring-slate-300 transition"></button>
+            <button data-color="#16a34a" type="button" title="緑（ブレス・入り）" class="color-dot w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-green-600 border-2 border-white ring-1 ring-slate-300 transition"></button>
+            <button data-color="#eab308" type="button" title="黄（蛍光ペン向け）" class="color-dot w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-yellow-400 border-2 border-white ring-1 ring-slate-300 transition"></button>
+            <button data-color="#ea580c" type="button" title="オレンジ" class="color-dot w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-orange-500 border-2 border-white ring-1 ring-slate-300 transition"></button>
+          </div>
+
+          <!-- Brush Size -->
+          <div class="flex items-center gap-0.5 ml-0.5 bg-slate-100 rounded-lg p-0.5">
+            <button data-size="2" type="button" title="細い" class="size-btn px-1.5 py-0.5 rounded text-[11px] font-semibold text-slate-600">細</button>
+            <button data-size="4" type="button" title="標準" class="size-btn px-1.5 py-0.5 rounded text-[11px] font-semibold bg-white text-indigo-600 shadow-sm">中</button>
+            <button data-size="8" type="button" title="太い" class="size-btn px-1.5 py-0.5 rounded text-[11px] font-semibold text-slate-600">太</button>
+          </div>
+        </div>
+
+        <!-- History & Export Actions -->
+        <div class="flex items-center gap-1">
+          <button id="undoBtn" type="button" title="元に戻す (Ctrl+Z)" class="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 disabled:opacity-35 transition" disabled>
+            <i data-lucide="undo-2" class="w-4 h-4"></i>
+          </button>
+          <button id="redoBtn" type="button" title="やり直す (Ctrl+Y)" class="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 disabled:opacity-35 transition" disabled>
+            <i data-lucide="redo-2" class="w-4 h-4"></i>
+          </button>
+          <div class="relative">
+            <button id="clearPageBtn" type="button" title="表示中ページの書き込みを消去" class="p-1.5 rounded-lg text-slate-600 hover:bg-rose-50 hover:text-rose-600 transition">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+            <!-- Inline Clear Confirmation Popover -->
+            <div id="clearConfirmPop" class="hidden absolute right-0 top-9 w-60 bg-white rounded-xl shadow-xl border border-slate-200 p-3 z-40">
+              <p class="text-xs font-medium text-slate-700 mb-2.5">表示中ページの書き込みをすべて消しますか？</p>
+              <div class="flex justify-end gap-1.5">
+                <button id="cancelClearBtn" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100">キャンセル</button>
+                <button id="confirmClearBtn" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700">消去する</button>
+              </div>
+            </div>
+          </div>
+          <button id="exportPdfBtn" type="button" title="書き込み付き楽譜をPDF保存（全ページ）" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold transition">
+            <i data-lucide="file-down" class="w-3.5 h-3.5 text-indigo-600"></i>
+            <span id="exportPdfLabel" class="hidden sm:inline">PDF保存</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- MUSIC STAMP SUB-BAR (shown when stamp tool active) -->
+      <div id="stampBar" class="hidden bg-indigo-50/90 border-b border-indigo-100 px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0 z-10">
+        <span class="text-[11px] font-semibold text-indigo-800 shrink-0 mr-1">記号を選んで楽譜をタップ:</span>
+        <button data-stamp="Π" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-indigo-600 text-white text-xs font-bold shadow-sm shrink-0">Π ダウン</button>
+        <button data-stamp="V" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-bold shrink-0">V アップ</button>
+        <button data-stamp="f" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-serif italic font-bold shrink-0">f</button>
+        <button data-stamp="mf" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-serif italic font-bold shrink-0">mf</button>
+        <button data-stamp="p" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-serif italic font-bold shrink-0">p</button>
+        <button data-stamp=">" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-bold shrink-0">&gt; アクセント</button>
+        <button data-stamp="∨" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-bold shrink-0">∨ ブレス</button>
+        <button data-stamp="👀指揮" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-bold shrink-0">👀 指揮を見る</button>
+        <button data-stamp="★" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-bold shrink-0">★ 要練習</button>
+      </div>
+
+  </div>
+
+  <!-- FULL-SCREEN SCORE VIEWPORT (100vw x 100vh for maximum sheet music size) -->
+  <main class="fixed inset-0 z-10 flex flex-col">
+    <div id="scoreViewport" class="flex-1 overflow-auto p-1 sm:p-1.5 flex justify-center items-center relative bg-[#e9edf4]">
+        <!-- Subtle Page-Turn Visual Feedback Badges -->
+        <div id="turnFlashLeft" class="hidden fixed left-6 top-1/2 -translate-y-1/2 z-30 pointer-events-none w-14 h-14 rounded-full bg-indigo-600/80 text-white flex items-center justify-center shadow-lg">
+          <i data-lucide="chevron-left" class="w-8 h-8"></i>
+        </div>
+        <div id="turnFlashRight" class="hidden fixed right-6 top-1/2 -translate-y-1/2 z-30 pointer-events-none w-14 h-14 rounded-full bg-indigo-600/80 text-white flex items-center justify-center shadow-lg">
+          <i data-lucide="chevron-right" class="w-8 h-8"></i>
+        </div>
+        <!-- Drag & Drop Overlay -->
+        <div id="dropOverlay" class="hidden fixed inset-0 bg-indigo-600/20 backdrop-blur-[2px] z-50 flex items-center justify-center pointer-events-none">
+          <div class="bg-white rounded-2xl shadow-2xl border-2 border-dashed border-indigo-500 px-8 py-6 text-center">
+            <i data-lucide="file-up" class="w-10 h-10 text-indigo-600 mx-auto mb-2"></i>
+            <p class="text-base font-bold text-slate-900">PDFまたは楽譜画像をドロップして読み込み</p>
+          </div>
+        </div>
+
+        <!-- 1-Page or 2-Page Spread Wrapper -->
+        <div id="spreadWrapper" class="flex items-start justify-center gap-3 m-auto relative">
+          <!-- Page Slot 1 (Left or Single Page) -->
+          <div id="pageContainer1" class="relative bg-white shadow-lg rounded-sm overflow-hidden shrink-0 border border-slate-300/70">
+            <canvas id="pdfCanvas1" class="block"></canvas>
+            <canvas id="annotCanvas1" data-slot="0" class="annot-canvas absolute inset-0 w-full h-full pan-active"></canvas>
+          </div>
+
+          <!-- Page Slot 2 (Right Page in 2-page spread) -->
+          <div id="pageContainer2" class="hidden relative bg-white shadow-lg rounded-sm overflow-hidden shrink-0 border border-slate-300/70">
+            <canvas id="pdfCanvas2" class="block"></canvas>
+            <canvas id="annotCanvas2" data-slot="1" class="annot-canvas absolute inset-0 w-full h-full pan-active"></canvas>
+          </div>
+
+          <!-- Inline Text Input Popover (for Text Tool on either page) -->
+          <div id="textInputBox" class="hidden absolute z-30 bg-white rounded-lg shadow-xl border border-indigo-300 p-1.5 flex items-center gap-1">
+            <input id="textNoteInput" type="text" placeholder="メモを入力..." class="text-xs px-2 py-1 w-36 sm:w-44 rounded border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-400 text-slate-800" />
+            <button id="textNoteOkBtn" type="button" class="px-2 py-1 rounded bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">配置</button>
+            <button id="textNoteCancelBtn" type="button" class="p-1 rounded text-slate-400 hover:text-slate-600">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+
+  </main>
+
+  <!-- FLOATING BOTTOM OVERLAY: PAGE, SPREAD MODE & ZOOM BAR -->
+  <div id="bottomOverlayBar" class="fixed bottom-0 left-0 right-0 h-10 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2.5 sm:px-3 flex items-center justify-between gap-2 z-30 shadow-[0_-4px_12px_rgba(15,23,42,0.08)] transform translate-y-full transition-transform duration-200">
+        <!-- Page Navigation -->
+        <div class="flex items-center gap-1">
+          <button id="prevPageBtn" type="button" class="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-35 text-slate-700 transition" title="前のページ">
+            <i data-lucide="chevron-left" class="w-4 h-4"></i>
+          </button>
+          <span id="pageIndicator" class="text-xs font-semibold text-slate-700 min-w-[68px] text-center">1–2 / 4</span>
+          <button id="nextPageBtn" type="button" class="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-35 text-slate-700 transition" title="次のページ">
+            <i data-lucide="chevron-right" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <!-- Landscape 1-Page / 2-Page Spread Toggle (shown in landscape orientation) -->
+        <div id="spreadToggleGroup" class="hidden items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200/80">
+          <button data-spread="1" type="button" title="1枚表示" class="spread-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-600 transition">
+            <i data-lucide="file" class="w-3 h-3"></i>
+            <span>1枚</span>
+          </button>
+          <button data-spread="2" type="button" title="2枚見開き表示" class="spread-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-white text-indigo-700 shadow-sm transition">
+            <i data-lucide="book-open" class="w-3 h-3"></i>
+            <span>2枚見開き</span>
+          </button>
+        </div>
+
+        <!-- Zoom Controls -->
+        <div class="flex items-center gap-1">
+          <button id="zoomOutBtn" type="button" class="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 transition" title="縮小">
+            <i data-lucide="zoom-out" class="w-3.5 h-3.5"></i>
+          </button>
+          <span id="zoomLabel" class="text-xs font-semibold text-slate-700 w-11 text-center">100%</span>
+          <button id="zoomInBtn" type="button" class="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 transition" title="拡大">
+            <i data-lucide="zoom-in" class="w-3.5 h-3.5"></i>
+          </button>
+          <button id="zoomFitBtn" type="button" class="ml-0.5 px-2 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-medium text-slate-700 transition">
+            画面に合わせる
+          </button>
+        </div>
+  </div>
+
+  <!-- SLIDE-OVER DRAWER: PRACTICE TOOLS (Hidden until invoked on ALL screen sizes) -->
+  <div id="drawerBackdrop" class="hidden fixed inset-0 bg-slate-900/30 z-40 transition-opacity"></div>
+  <aside id="toolsSidebar" class="fixed right-0 top-0 bottom-0 w-[320px] sm:w-[360px] bg-white border-l border-slate-200 flex flex-col shrink-0 z-50 transform translate-x-full transition-transform duration-200 shadow-2xl">
+
+      <!-- Drawer Header -->
+      <div class="px-3.5 py-2 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
+        <div class="flex items-center gap-1.5">
+          <i data-lucide="sliders-horizontal" class="w-4 h-4 text-indigo-600"></i>
+          <span class="text-xs font-bold text-slate-800">練習ツール</span>
+        </div>
+        <button id="closeToolsBtn" type="button" title="練習ツールを閉じる" class="p-1 rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 transition">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <!-- Tool Tabs -->
+      <div class="grid grid-cols-3 border-b border-slate-200 bg-slate-50/70 p-1.5 gap-1 shrink-0">
+        <button data-tab="tuner" type="button" class="side-tab flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold bg-white text-indigo-700 shadow-sm border border-slate-200/70 transition">
+          <i data-lucide="radio" class="w-3.5 h-3.5"></i>
+          <span>チューナー</span>
+          <span id="tabDotTuner" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+        </button>
+        <button data-tab="metronome" type="button" class="side-tab flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition">
+          <i data-lucide="timer" class="w-3.5 h-3.5"></i>
+          <span>メトロノーム</span>
+          <span id="tabDotMetro" class="hidden w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+        </button>
+        <button data-tab="recorder" type="button" class="side-tab flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition">
+          <i data-lucide="mic" class="w-3.5 h-3.5"></i>
+          <span>録音</span>
+          <span id="tabDotRec" class="hidden w-1.5 h-1.5 rounded-full bg-rose-500 rec-pulse"></span>
+        </button>
+      </div>
+
+      <!-- TAB PANELS CONTAINER -->
+      <div class="flex-1 overflow-y-auto p-4 space-y-4">
+
+        <!-- ================= TAB 1: TUNER ================= -->
+        <section id="panel-tuner" class="space-y-4">
+          <div class="rounded-2xl bg-slate-900 text-white p-4 shadow-inner relative overflow-hidden">
+            <div class="flex items-center justify-between text-[11px] text-slate-400 mb-2">
+              <span>クロマチックチューナー</span>
+              <span id="tunerStatusBadge" class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-medium">待機中</span>
+            </div>
+
+            <div class="text-center my-2">
+              <div class="flex items-baseline justify-center gap-1">
+                <span id="tunerNote" class="text-5xl font-bold tracking-tight text-white">--</span>
+                <span id="tunerOctave" class="text-xl font-semibold text-slate-400"></span>
+              </div>
+              <div class="flex items-center justify-center gap-3 mt-1 text-xs">
+                <span id="tunerFreq" class="text-slate-400 font-mono">---.- Hz</span>
+                <span id="tunerCents" class="font-mono font-semibold text-slate-300">0 ct</span>
+              </div>
+            </div>
+
+            <div class="mt-4 mb-1">
+              <div class="flex justify-between text-[10px] text-slate-400 font-mono mb-1 px-0.5">
+                <span>-50 ♭</span>
+                <span>-25</span>
+                <span class="text-emerald-400 font-bold">0</span>
+                <span>+25</span>
+                <span>+50 ♯</span>
+              </div>
+              <div class="relative h-4 bg-slate-800 rounded-full overflow-hidden border border-slate-700">
+                <div class="absolute top-0 bottom-0 left-[45%] w-[10%] bg-emerald-500/25 border-x border-emerald-400/40"></div>
+                <div class="absolute top-0 bottom-0 left-1/2 w-0.5 bg-emerald-400/80 -translate-x-1/2"></div>
+                <div id="tunerNeedle" class="tuner-needle absolute top-0.5 bottom-0.5 w-2.5 rounded-full bg-slate-400 -translate-x-1/2 left-1/2 shadow"></div>
+              </div>
+              <p id="tunerHint" class="text-center text-xs font-semibold mt-2 text-slate-400 h-4">マイクをONにして音を出してください</p>
+            </div>
+
+            <button id="tunerToggleBtn" type="button" class="mt-3 w-full py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 active:scale-[0.99] text-white text-sm font-bold flex items-center justify-center gap-2 shadow transition">
+              <i data-lucide="mic" class="w-4 h-4"></i>
+              <span>チューナーを開始</span>
+            </button>
+            <p id="tunerErrorMsg" class="hidden mt-2 text-[11px] text-rose-300 bg-rose-950/60 border border-rose-800/60 rounded-lg p-2 leading-relaxed"></p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold text-slate-700">基準ピッチ (A4)</span>
+              <div class="flex items-center gap-1.5">
+                <button id="a4DownBtn" type="button" class="w-7 h-7 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold text-sm flex items-center justify-center">-</button>
+                <span id="a4Value" class="text-sm font-bold font-mono text-indigo-700 w-16 text-center">442 Hz</span>
+                <button id="a4UpBtn" type="button" class="w-7 h-7 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold text-sm flex items-center justify-center">+</button>
+              </div>
+            </div>
+            <div class="flex gap-1.5">
+              <button data-a4="440" type="button" class="a4-preset flex-1 py-1 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">440 Hz</button>
+              <button data-a4="442" type="button" class="a4-preset flex-1 py-1 rounded-lg text-xs font-semibold bg-indigo-50 border border-indigo-300 text-indigo-700">442 Hz (標準)</button>
+              <button data-a4="443" type="button" class="a4-preset flex-1 py-1 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">443 Hz</button>
+            </div>
+
+            <div class="pt-2 border-t border-slate-200/80">
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="text-xs font-semibold text-slate-700">移調楽器表示</span>
+                <span class="text-[11px] text-slate-500">記譜音で表示</span>
+              </div>
+              <div class="grid grid-cols-4 gap-1" id="transposeGroup">
+                <button data-trans="0" type="button" class="trans-btn py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white">C (実音)</button>
+                <button data-trans="2" type="button" class="trans-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">B♭</button>
+                <button data-trans="9" type="button" class="trans-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">E♭</button>
+                <button data-trans="7" type="button" class="trans-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">F</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-1.5">
+                <i data-lucide="volume-2" class="w-4 h-4 text-indigo-600"></i>
+                <span class="text-xs font-bold text-slate-800">基準音を鳴らす（サウンドバック）</span>
+              </div>
+              <button id="stopToneBtn" type="button" class="hidden text-[11px] font-semibold text-rose-600 hover:underline">停止</button>
+            </div>
+            <div class="grid grid-cols-3 gap-1.5" id="refToneButtons">
+              <button data-midi="69" type="button" class="ref-tone-btn py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-xs font-bold text-slate-800 transition">A4 (ラ)</button>
+              <button data-midi="70" type="button" class="ref-tone-btn py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-xs font-bold text-slate-800 transition">B♭4 (シ♭)</button>
+              <button data-midi="62" type="button" class="ref-tone-btn py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-xs font-bold text-slate-800 transition">D4 (レ)</button>
+              <button data-midi="55" type="button" class="ref-tone-btn py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-xs font-bold text-slate-800 transition">G3 (ソ)</button>
+              <button data-midi="60" type="button" class="ref-tone-btn py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-xs font-bold text-slate-800 transition">C4 (ド)</button>
+              <button data-midi="76" type="button" class="ref-tone-btn py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-xs font-bold text-slate-800 transition">E5 (ミ)</button>
+            </div>
+            <div class="flex items-center gap-2 pt-1">
+              <span class="text-[11px] text-slate-500 shrink-0">音量</span>
+              <input id="toneVolSlider" type="range" min="0.05" max="0.6" step="0.05" value="0.25" class="w-full accent-indigo-600" />
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= TAB 2: METRONOME ================= -->
+        <section id="panel-metronome" class="hidden space-y-4">
+          <div class="rounded-2xl bg-slate-900 text-white p-4 shadow-inner">
+            <div id="beatDotsContainer" class="flex items-center justify-center gap-3 h-7 mb-3"></div>
+
+            <div class="text-center">
+              <div class="flex items-baseline justify-center gap-1.5">
+                <span class="text-lg text-slate-400">♩ =</span>
+                <span id="bpmDisplay" class="text-5xl font-bold font-mono tracking-tight">100</span>
+              </div>
+              <p id="tempoMarking" class="text-xs font-medium text-indigo-300 mt-0.5">Moderato</p>
+            </div>
+
+            <div class="flex items-center justify-center gap-1.5 mt-3">
+              <button data-bpm-delta="-5" type="button" class="bpm-step px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200">-5</button>
+              <button data-bpm-delta="-1" type="button" class="bpm-step px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sm font-bold text-white">-1</button>
+              <button data-bpm-delta="1" type="button" class="bpm-step px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sm font-bold text-white">+1</button>
+              <button data-bpm-delta="5" type="button" class="bpm-step px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200">+5</button>
+            </div>
+
+            <div class="mt-3 px-1">
+              <input id="bpmSlider" type="range" min="30" max="240" value="100" class="w-full accent-indigo-400" />
+              <div class="flex justify-between text-[10px] text-slate-400 font-mono">
+                <span>30</span>
+                <span>120</span>
+                <span>240</span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2 mt-4">
+              <button id="metroToggleBtn" type="button" class="col-span-2 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 active:scale-[0.99] text-white text-sm font-bold flex items-center justify-center gap-2 shadow transition">
+                <i data-lucide="play" class="w-4 h-4"></i>
+                <span>スタート</span>
+              </button>
+              <button id="tapTempoBtn" type="button" class="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-amber-600 text-slate-100 text-xs font-bold transition">
+                タップ
+              </button>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+            <span class="text-xs font-semibold text-slate-700 block">拍子（1拍目にアクセント）</span>
+            <div class="grid grid-cols-3 gap-1.5" id="timeSigGroup">
+              <button data-beats="4" type="button" class="sig-btn py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white">4 / 4</button>
+              <button data-beats="3" type="button" class="sig-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">3 / 4</button>
+              <button data-beats="2" type="button" class="sig-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">2 / 4</button>
+              <button data-beats="6" type="button" class="sig-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">6 / 8</button>
+              <button data-beats="5" type="button" class="sig-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">5 / 4</button>
+              <button data-beats="0" type="button" class="sig-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">アクセントなし</button>
+            </div>
+
+            <div class="pt-2 border-t border-slate-200/80">
+              <span class="text-xs font-semibold text-slate-700 block mb-1.5">細分化（サブディビジョン）</span>
+              <div class="grid grid-cols-4 gap-1" id="subdivGroup">
+                <button data-subdiv="1" type="button" class="subdiv-btn py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white">♩</button>
+                <button data-subdiv="2" type="button" class="subdiv-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">♪♪</button>
+                <button data-subdiv="3" type="button" class="subdiv-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">3連符</button>
+                <button data-subdiv="4" type="button" class="subdiv-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">♬</button>
+              </div>
+            </div>
+
+            <div class="pt-2 border-t border-slate-200/80">
+              <span class="text-xs font-semibold text-slate-700 block mb-1.5">音色（楽器に埋もれにくい音）</span>
+              <div class="grid grid-cols-3 gap-1" id="metroSoundGroup">
+                <button data-sound="digital" type="button" class="metro-sound-btn py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white">くっきり電子音</button>
+                <button data-sound="wood" type="button" class="metro-sound-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">ウッドブロック</button>
+                <button data-sound="bell" type="button" class="metro-sound-btn py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">カウベル</button>
+              </div>
+            </div>
+
+            <div class="pt-2 border-t border-slate-200/80 flex items-center gap-2">
+              <span class="text-[11px] text-slate-500 shrink-0">音量</span>
+              <input id="metroVolSlider" type="range" min="0.15" max="1.2" step="0.05" value="0.9" class="w-full accent-indigo-600" />
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= TAB 3: RECORDER ================= -->
+        <section id="panel-recorder" class="hidden space-y-4">
+          <div class="rounded-2xl bg-slate-900 text-white p-4 shadow-inner">
+            <div class="flex items-center justify-between text-[11px] text-slate-400 mb-2">
+              <span>練習レコーダー</span>
+              <span id="recStateBadge" class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-medium">待機中</span>
+            </div>
+
+            <div class="rounded-xl bg-slate-950/90 border border-slate-800 p-2 my-2">
+              <canvas id="recWaveCanvas" width="280" height="58" class="w-full h-14 block"></canvas>
+            </div>
+
+            <div class="text-center my-2">
+              <span id="recTimer" class="text-3xl font-mono font-bold tracking-wider text-white">00:00</span>
+            </div>
+
+            <button id="recToggleBtn" type="button" class="mt-2 w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-[0.99] text-white text-sm font-bold flex items-center justify-center gap-2 shadow transition">
+              <span id="recBtnDot" class="w-3 h-3 rounded-full bg-white"></span>
+              <span id="recBtnLabel">録音を開始</span>
+            </button>
+            <p id="recErrorMsg" class="hidden mt-2 text-[11px] text-rose-300 bg-rose-950/60 border border-rose-800/60 rounded-lg p-2 leading-relaxed"></p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-slate-700">再生速度</span>
+            <div class="flex items-center gap-1" id="recSpeedGroup">
+              <button data-speed="0.75" type="button" class="speed-btn px-2 py-1 rounded-md text-[11px] font-medium bg-white border border-slate-200 text-slate-600">0.75x</button>
+              <button data-speed="1" type="button" class="speed-btn px-2 py-1 rounded-md text-[11px] font-bold bg-indigo-600 text-white">1.0x</button>
+              <button data-speed="1.25" type="button" class="speed-btn px-2 py-1 rounded-md text-[11px] font-medium bg-white border border-slate-200 text-slate-600">1.25x</button>
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <h2 class="text-xs font-bold text-slate-700">録音テイク一覧</h2>
+              <span id="takeCountLabel" class="text-[11px] text-slate-500">0件</span>
+            </div>
+            <div id="takesList" class="space-y-2">
+              <div class="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-xs text-slate-500">
+                まだ録音がありません。<br />「録音を開始」を押して自分の演奏を聴き返してみましょう。
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </div>
+  </aside>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast" class="hidden fixed bottom-14 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs font-medium px-4 py-2 rounded-full shadow-lg pointer-events-none transition-opacity"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      if (typeof pdfjsLib !== 'undefined') {
+        pdfjsLib.GlobalWorkerOptions.workerSrc =
+          'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      }
+
+      // ========================
+      // SHARED UTILITIES & TOAST
+      // ========================
+      let toastTimer = null;
+      function showToast(msg) {
+        const el = document.getElementById('toast');
+        el.textContent = msg;
+        el.classList.remove('hidden');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+      }
+
+      let sharedAudioCtx = null;
+      function getAudioContext() {
+        if (!sharedAudioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          sharedAudioCtx = new AC();
+        }
+        if (sharedAudioCtx.state === 'suspended') {
+          sharedAudioCtx.resume();
+        }
+        return sharedAudioCtx;
+      }
+
+      function formatTime(sec) {
+        const s = Math.max(0, Math.floor(sec));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+      }
+
+      // ========================
+      // 1. SCORE & ANNOTATION ENGINE (1-Page Portrait / 2-Page Spread Landscape)
+      // ========================
+      const pageSlots = [
+        {
+          container: document.getElementById('pageContainer1'),
+          pdfCanvas: document.getElementById('pdfCanvas1'),
+          pdfCtx: document.getElementById('pdfCanvas1').getContext('2d'),
+          annotCanvas: document.getElementById('annotCanvas1'),
+          annotCtx: document.getElementById('annotCanvas1').getContext('2d'),
+          pageNum: 1
+        },
+        {
+          container: document.getElementById('pageContainer2'),
+          pdfCanvas: document.getElementById('pdfCanvas2'),
+          pdfCtx: document.getElementById('pdfCanvas2').getContext('2d'),
+          annotCanvas: document.getElementById('annotCanvas2'),
+          annotCtx: document.getElementById('annotCanvas2').getContext('2d'),
+          pageNum: 2
+        }
+      ];
+
+      const scoreViewport = document.getElementById('scoreViewport');
+      const spreadWrapper = document.getElementById('spreadWrapper');
+      const spreadToggleGroup = document.getElementById('spreadToggleGroup');
+      const docNameLabel = document.getElementById('docNameLabel');
+      const pageIndicator = document.getElementById('pageIndicator');
+      const zoomLabel = document.getElementById('zoomLabel');
+
+      const scoreState = {
+        mode: 'sample', // 'sample' | 'pdf' | 'image'
+        docId: 'sample_violin_1_v2',
+        docTitle: 'サンプル楽譜（Violin I パート譜）',
+        pdfDoc: null,
+        imgElement: null,
+        currentPage: 1,
+        totalPages: 4,
+        scale: 1.0,
+        fitMode: 'auto', // 'auto' | 'manual'
+        landscapeSpread: 2, // 2 (default in landscape) or 1
+        baseWidth: 794,     // A4 portrait ratio (1 : 1.414)
+        baseHeight: 1123,
+        // Per-page vector annotations
+        pages: {},
+        // Unified undo/redo history across spread pages: { page, item }
+        undoHistory: [],
+        redoHistory: [],
+        // Active drawing tool
+        tool: 'pan', // 'pan' | 'pen' | 'highlighter' | 'stamp' | 'text' | 'eraser'
+        color: '#334155',
+        size: 4,
+        stamp: 'Π',
+        isDrawing: false,
+        activeSlotIdx: 0,
+        activeStroke: null,
+        pendingTextTarget: null
+      };
+
+      function isLandscapeViewport() {
+        return window.innerWidth > window.innerHeight;
+      }
+
+      function getEffectivePageCount() {
+        if (scoreState.totalPages <= 1) return 1;
+        if (!isLandscapeViewport()) return 1;
+        return scoreState.landscapeSpread;
+      }
+
+      function getVisiblePages() {
+        const count = getEffectivePageCount();
+        const pages = [scoreState.currentPage];
+        if (count === 2 && scoreState.currentPage + 1 <= scoreState.totalPages) {
+          pages.push(scoreState.currentPage + 1);
+        }
+        return pages;
+      }
+
+      function getPageItems(page) {
+        if (!scoreState.pages[page]) scoreState.pages[page] = [];
+        return scoreState.pages[page];
+      }
+
+      function saveAnnotationsToStorage() {
+        try {
+          localStorage.setItem('orch_annot_' + scoreState.docId, JSON.stringify(scoreState.pages));
+        } catch (e) {}
+      }
+
+      function loadAnnotationsFromStorage(docId) {
+        try {
+          const raw = localStorage.getItem('orch_annot_' + docId);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') return parsed;
+          }
+        } catch (e) {}
+        return {};
+      }
+
+      function updateSpreadToggleUI() {
+        const showToggle = isLandscapeViewport() && scoreState.totalPages > 1;
+        spreadToggleGroup.classList.toggle('hidden', !showToggle);
+        spreadToggleGroup.classList.toggle('flex', showToggle);
+
+        document.querySelectorAll('.spread-btn').forEach((btn) => {
+          const act = Number(btn.dataset.spread) === scoreState.landscapeSpread;
+          btn.classList.toggle('bg-white', act);
+          btn.classList.toggle('text-indigo-700', act);
+          btn.classList.toggle('font-bold', act);
+          btn.classList.toggle('shadow-sm', act);
+          btn.classList.toggle('text-slate-600', !act);
+          btn.classList.toggle('font-medium', !act);
+        });
+      }
+
+      // Draw a crisp built-in sample orchestral sheet music (4 A4 pages)
+      function renderSampleScore(ctx, pageNum, width, height) {
+        ctx.save();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+
+        const s = width / 794;
+        ctx.scale(s, s);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.textAlign = 'center';
+        if (pageNum === 1) {
+          ctx.font = 'bold 26px Georgia, serif';
+          ctx.fillText('Symphony No. 1 in C Major (Practice Excerpt)', 397, 74);
+          ctx.font = 'italic 15px Georgia, serif';
+          ctx.fillStyle = '#475569';
+          ctx.fillText('I. Allegro con brio', 397, 100);
+          ctx.textAlign = 'left';
+          ctx.font = 'bold 15px Inter, sans-serif';
+          ctx.fillStyle = '#0f172a';
+          ctx.fillText('Violin I', 64, 100);
+          ctx.textAlign = 'right';
+          ctx.font = '13px Georgia, serif';
+          ctx.fillText('Orchestra Club Edition', 730, 100);
+        } else {
+          ctx.font = 'bold 14px Inter, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText('Violin I — Symphony No. 1 (cont.)', 64, 62);
+          ctx.textAlign = 'right';
+          ctx.fillText('- ' + pageNum + ' -', 730, 62);
+        }
+
+        const startY = pageNum === 1 ? 160 : 118;
+        const staffGap = 132;
+        const lineGap = 9;
+        const leftX = 64;
+        const rightX = 730;
+
+        const notePatterns = [
+          [4, 2, 0, 2, 3, 1, 2, 4, 5, 4, 2, 1, 0, 2, 4, 2],
+          [1, 3, 4, 5, 4, 3, 2, 0, 1, 2, 3, 4, 2, 1, 0, 1],
+          [5, 4, 3, 2, 1, 2, 3, 4, 5, 3, 2, 1, 0, 1, 2, 0],
+          [0, 1, 2, 4, 5, 4, 2, 1, 2, 3, 4, 2, 1, 0, 2, 4]
+        ];
+        const dynamics = ['f', 'mf', 'p', 'cresc.', 'ff', 'sub. p', 'f'];
+        const rehearsalMap = {
+          1: { 0: 'A', 3: 'B', 5: 'C' },
+          2: { 1: 'D', 4: 'E' },
+          3: { 0: 'F', 4: 'G' },
+          4: { 2: 'H' }
+        };
+        const rehearsalMarks = rehearsalMap[pageNum] || {};
+
+        for (let st = 0; st < 7; st++) {
+          const y0 = startY + st * staffGap;
+
+          if (rehearsalMarks[st]) {
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 1.6;
+            ctx.strokeRect(leftX, y0 - 34, 24, 24);
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 15px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(rehearsalMarks[st], leftX + 12, y0 - 16);
+          }
+
+          ctx.fillStyle = '#64748b';
+          ctx.font = '11px Inter, sans-serif';
+          ctx.textAlign = 'left';
+          const measureNum = (pageNum - 1) * 28 + st * 4 + 1;
+          ctx.fillText(String(measureNum), leftX + (rehearsalMarks[st] ? 32 : 0), y0 - 10);
+
+          ctx.strokeStyle = '#334155';
+          ctx.lineWidth = 1;
+          for (let l = 0; l < 5; l++) {
+            const ly = y0 + l * lineGap;
+            ctx.beginPath();
+            ctx.moveTo(leftX, ly);
+            ctx.lineTo(rightX, ly);
+            ctx.stroke();
+          }
+
+          const barCount = 4;
+          const barW = (rightX - leftX - 48) / barCount;
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(leftX, y0);
+          ctx.lineTo(leftX, y0 + 4 * lineGap);
+          ctx.stroke();
+
+          for (let b = 1; b <= barCount; b++) {
+            const bx = leftX + 48 + b * barW;
+            ctx.beginPath();
+            ctx.moveTo(bx, y0);
+            ctx.lineTo(bx, y0 + 4 * lineGap);
+            ctx.stroke();
+            if (pageNum === 4 && st === 6 && b === barCount) {
+              ctx.lineWidth = 4;
+              ctx.beginPath();
+              ctx.moveTo(bx - 5, y0);
+              ctx.lineTo(bx - 5, y0 + 4 * lineGap);
+              ctx.stroke();
+              ctx.lineWidth = 1.2;
+            }
+          }
+
+          ctx.fillStyle = '#0f172a';
+          ctx.font = '42px Georgia, serif';
+          ctx.textAlign = 'left';
+          ctx.fillText('𝄞', leftX + 6, y0 + 34);
+
+          if (pageNum === 1 && st === 0) {
+            ctx.font = 'bold 18px Georgia, serif';
+            ctx.fillText('4', leftX + 36, y0 + 16);
+            ctx.fillText('4', leftX + 36, y0 + 33);
+          }
+
+          const pat = notePatterns[(st + pageNum) % notePatterns.length];
+          for (let b = 0; b < barCount; b++) {
+            const mx = leftX + 54 + b * barW;
+            const stepX = (barW - 18) / 4;
+            for (let n = 0; n < 4; n++) {
+              const pitchIdx = pat[(b * 4 + n) % pat.length];
+              const nx = mx + n * stepX + 12;
+              const ny = y0 + 4 * lineGap - pitchIdx * (lineGap / 2);
+
+              ctx.fillStyle = '#0f172a';
+              ctx.beginPath();
+              ctx.ellipse(nx, ny, 5.2, 3.8, -0.35, 0, Math.PI * 2);
+              ctx.fill();
+
+              ctx.strokeStyle = '#0f172a';
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              if (pitchIdx >= 4) {
+                ctx.moveTo(nx - 4.8, ny);
+                ctx.lineTo(nx - 4.8, ny + 26);
+              } else {
+                ctx.moveTo(nx + 4.8, ny);
+                ctx.lineTo(nx + 4.8, ny - 26);
+              }
+              ctx.stroke();
+            }
+
+            if (b === 1) {
+              ctx.strokeStyle = '#1e293b';
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.moveTo(mx + 12, y0 - 8);
+              ctx.quadraticCurveTo(mx + barW * 0.45, y0 - 22, mx + barW - 22, y0 - 8);
+              ctx.stroke();
+            }
+          }
+
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'italic bold 14px Georgia, serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(dynamics[(st + pageNum) % dynamics.length], leftX + 58, y0 + 56);
+        }
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '11px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('Page ' + pageNum + ' / 4 — 右上の「PDFを開く」から自分の楽譜を読み込めます', 397, 1094);
+        ctx.restore();
+      }
+
+      async function renderSlot(slot, pageNum, dpr) {
+        slot.pageNum = pageNum;
+        let cssW = Math.round(scoreState.baseWidth * scoreState.scale);
+        let cssH = Math.round(scoreState.baseHeight * scoreState.scale);
+
+        if (scoreState.mode === 'pdf' && scoreState.pdfDoc) {
+          const page = await scoreState.pdfDoc.getPage(pageNum);
+          const unscaled = page.getViewport({ scale: 1 });
+          cssW = Math.round(unscaled.width * scoreState.scale);
+          cssH = Math.round(unscaled.height * scoreState.scale);
+
+          slot.pdfCanvas.width = Math.round(cssW * dpr);
+          slot.pdfCanvas.height = Math.round(cssH * dpr);
+          slot.pdfCanvas.style.width = cssW + 'px';
+          slot.pdfCanvas.style.height = cssH + 'px';
+
+          const viewport = page.getViewport({ scale: scoreState.scale * dpr });
+          await page.render({ canvasContext: slot.pdfCtx, viewport }).promise;
+        } else if (scoreState.mode === 'image' && scoreState.imgElement) {
+          cssW = Math.round(scoreState.baseWidth * scoreState.scale);
+          cssH = Math.round(scoreState.baseHeight * scoreState.scale);
+
+          slot.pdfCanvas.width = Math.round(cssW * dpr);
+          slot.pdfCanvas.height = Math.round(cssH * dpr);
+          slot.pdfCanvas.style.width = cssW + 'px';
+          slot.pdfCanvas.style.height = cssH + 'px';
+
+          slot.pdfCtx.setTransform(1, 0, 0, 1, 0, 0);
+          slot.pdfCtx.clearRect(0, 0, slot.pdfCanvas.width, slot.pdfCanvas.height);
+          slot.pdfCtx.drawImage(scoreState.imgElement, 0, 0, slot.pdfCanvas.width, slot.pdfCanvas.height);
+        } else {
+          cssW = Math.round(794 * scoreState.scale);
+          cssH = Math.round(1123 * scoreState.scale);
+
+          slot.pdfCanvas.width = Math.round(cssW * dpr);
+          slot.pdfCanvas.height = Math.round(cssH * dpr);
+          slot.pdfCanvas.style.width = cssW + 'px';
+          slot.pdfCanvas.style.height = cssH + 'px';
+
+          slot.pdfCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          renderSampleScore(slot.pdfCtx, pageNum, cssW, cssH);
+        }
+
+        slot.annotCanvas.width = Math.round(cssW * dpr);
+        slot.annotCanvas.height = Math.round(cssH * dpr);
+        slot.annotCanvas.style.width = cssW + 'px';
+        slot.annotCanvas.style.height = cssH + 'px';
+        slot.container.style.width = cssW + 'px';
+        slot.container.style.height = cssH + 'px';
+      }
+
+      function computeFitScale() {
+        const padX = 12;
+        const padY = 10;
+        const availW = Math.max(240, scoreViewport.clientWidth - padX);
+        const availH = Math.max(240, scoreViewport.clientHeight - padY);
+        const pages = getVisiblePages();
+
+        if (pages.length === 2) {
+          const gap = 10;
+          const scaleW = (availW - gap) / (scoreState.baseWidth * 2);
+          const scaleH = availH / scoreState.baseHeight;
+          return Math.max(0.25, Math.min(2.0, Math.min(scaleW, scaleH)));
+        } else {
+          const scaleW = availW / scoreState.baseWidth;
+          const scaleH = availH / scoreState.baseHeight;
+          return Math.max(0.25, Math.min(2.2, Math.min(scaleW, scaleH)));
+        }
+      }
+
+      let renderToken = 0;
+      async function renderCurrentView() {
+        const myToken = ++renderToken;
+        updateSpreadToggleUI();
+
+        if (scoreState.fitMode === 'auto') {
+          scoreState.scale = computeFitScale();
+        }
+
+        const visiblePages = getVisiblePages();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        // Slot 1 always visible
+        pageSlots[0].container.classList.remove('hidden');
+        await renderSlot(pageSlots[0], visiblePages[0], dpr);
+        if (myToken !== renderToken) return;
+
+        // Slot 2 visible only in 2-page spread when next page exists
+        if (visiblePages.length === 2) {
+          pageSlots[1].container.classList.remove('hidden');
+          await renderSlot(pageSlots[1], visiblePages[1], dpr);
+          if (myToken !== renderToken) return;
+        } else {
+          pageSlots[1].container.classList.add('hidden');
+          pageSlots[1].pageNum = null;
+        }
+
+        redrawAllAnnotations();
+        updatePageControls();
+      }
+
+      function drawItemOnContext(ctx, item, w, h) {
+        ctx.save();
+        if (item.type === 'stroke') {
+          if (!item.points || item.points.length === 0) {
+            ctx.restore();
+            return;
+          }
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = item.color;
+          ctx.globalAlpha = item.isHighlighter ? 0.34 : 1.0;
+          const baseLineW = item.isHighlighter ? item.size * 3.8 : item.size;
+          ctx.lineWidth = Math.max(1.2, baseLineW * (w / 794));
+
+          ctx.beginPath();
+          const p0 = item.points[0];
+          ctx.moveTo(p0.x * w, p0.y * h);
+          if (item.points.length === 1) {
+            ctx.lineTo(p0.x * w + 0.5, p0.y * h + 0.5);
+          } else {
+            for (let i = 1; i < item.points.length; i++) {
+              const p = item.points[i];
+              ctx.lineTo(p.x * w, p.y * h);
+            }
+          }
+          ctx.stroke();
+        } else if (item.type === 'stamp') {
+          const px = item.x * w;
+          const py = item.y * h;
+          const fontSize = Math.round((item.size * 3 + 16) * (w / 794));
+          ctx.fillStyle = item.color;
+          ctx.font = (item.text.length <= 2 && /[fmp]/.test(item.text) ? 'italic bold ' : 'bold ') + fontSize + 'px Georgia, Inter, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(item.text, px, py);
+        } else if (item.type === 'text') {
+          const px = item.x * w;
+          const py = item.y * h;
+          const fontSize = Math.round((item.size * 2 + 12) * (w / 794));
+          ctx.font = '600 ' + fontSize + 'px Inter, "Noto Sans JP", sans-serif';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const metrics = ctx.measureText(item.text);
+          const padX = 5 * (w / 794);
+          const padY = 3 * (w / 794);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+          ctx.fillRect(px - padX, py - fontSize * 0.65 - padY, metrics.width + padX * 2, fontSize * 1.3 + padY * 2);
+          ctx.fillStyle = item.color;
+          ctx.fillText(item.text, px, py);
+        }
+        ctx.restore();
+      }
+
+      function redrawSlotAnnotations(slot) {
+        if (!slot.pageNum) return;
+        const w = slot.annotCanvas.width;
+        const h = slot.annotCanvas.height;
+        slot.annotCtx.clearRect(0, 0, w, h);
+
+        const items = getPageItems(slot.pageNum);
+        for (const item of items) {
+          drawItemOnContext(slot.annotCtx, item, w, h);
+        }
+        if (scoreState.activeStroke && pageSlots[scoreState.activeSlotIdx] === slot) {
+          drawItemOnContext(slot.annotCtx, scoreState.activeStroke, w, h);
+        }
+      }
+
+      function redrawAllAnnotations() {
+        redrawSlotAnnotations(pageSlots[0]);
+        if (!pageSlots[1].container.classList.contains('hidden')) {
+          redrawSlotAnnotations(pageSlots[1]);
+        }
+        updateHistoryButtons();
+      }
+
+      function updatePageControls() {
+        const visible = getVisiblePages();
+        const pageTxt = visible.length === 2
+          ? (visible[0] + '–' + visible[1] + ' / ' + scoreState.totalPages)
+          : (visible[0] + ' / ' + scoreState.totalPages);
+        pageIndicator.textContent = pageTxt;
+        document.getElementById('compactPageBadge').textContent = pageTxt;
+        document.getElementById('prevPageBtn').disabled = scoreState.currentPage <= 1;
+        document.getElementById('nextPageBtn').disabled = visible[visible.length - 1] >= scoreState.totalPages;
+        zoomLabel.textContent = Math.round(scoreState.scale * 100) + '%';
+        docNameLabel.textContent = scoreState.docTitle;
+      }
+
+      function updateHistoryButtons() {
+        document.getElementById('undoBtn').disabled = scoreState.undoHistory.length === 0;
+        document.getElementById('redoBtn').disabled = scoreState.redoHistory.length === 0;
+      }
+
+      function getNormPos(canvas, e) {
+        const rect = canvas.getBoundingClientRect();
+        const wrapRect = spreadWrapper.getBoundingClientRect();
+        return {
+          x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+          y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+          wrapX: e.clientX - wrapRect.left,
+          wrapY: e.clientY - wrapRect.top
+        };
+      }
+
+      function eraseNear(pageNum, nx, ny) {
+        const items = getPageItems(pageNum);
+        const thresh = 0.025;
+        let removed = false;
+        for (let i = items.length - 1; i >= 0; i--) {
+          const it = items[i];
+          if (it.type === 'stroke') {
+            for (const pt of it.points) {
+              const dx = pt.x - nx;
+              const dy = pt.y - ny;
+              if (dx * dx + dy * dy < thresh * thresh) {
+                items.splice(i, 1);
+                removed = true;
+                break;
+              }
+            }
+          } else {
+            const dx = it.x - nx;
+            const dy = it.y - ny;
+            if (dx * dx + dy * dy < (thresh * 1.4) * (thresh * 1.4)) {
+              items.splice(i, 1);
+              removed = true;
+            }
+          }
+          if (removed) break;
+        }
+        if (removed) {
+          scoreState.redoHistory = [];
+          saveAnnotationsToStorage();
+          redrawAllAnnotations();
+        }
+      }
+
+      // Attach pointer events to both page slots
+      pageSlots.forEach((slot, slotIdx) => {
+        const canvas = slot.annotCanvas;
+
+        canvas.addEventListener('pointerdown', (e) => {
+          if (scoreState.tool === 'pan' || !slot.pageNum) return;
+          e.preventDefault();
+          canvas.setPointerCapture(e.pointerId);
+          scoreState.activeSlotIdx = slotIdx;
+          const pos = getNormPos(canvas, e);
+
+          if (scoreState.tool === 'pen' || scoreState.tool === 'highlighter') {
+            scoreState.isDrawing = true;
+            scoreState.activeStroke = {
+              type: 'stroke',
+              color: scoreState.color,
+              size: scoreState.size,
+              isHighlighter: scoreState.tool === 'highlighter',
+              points: [{ x: pos.x, y: pos.y }]
+            };
+            redrawSlotAnnotations(slot);
+          } else if (scoreState.tool === 'stamp') {
+            const item = {
+              type: 'stamp',
+              text: scoreState.stamp,
+              color: scoreState.color,
+              size: scoreState.size,
+              x: pos.x,
+              y: pos.y
+            };
+            getPageItems(slot.pageNum).push(item);
+            scoreState.undoHistory.push({ page: slot.pageNum, item });
+            scoreState.redoHistory = [];
+            saveAnnotationsToStorage();
+            redrawAllAnnotations();
+          } else if (scoreState.tool === 'text') {
+            scoreState.pendingTextTarget = { pageNum: slot.pageNum, x: pos.x, y: pos.y };
+            const box = document.getElementById('textInputBox');
+            const boxW = 220;
+            const clampedLeft = Math.max(8, Math.min(spreadWrapper.clientWidth - boxW, pos.wrapX));
+            const clampedTop = Math.max(8, Math.min(spreadWrapper.clientHeight - 48, pos.wrapY - 18));
+            box.style.left = clampedLeft + 'px';
+            box.style.top = clampedTop + 'px';
+            box.classList.remove('hidden');
+            const inp = document.getElementById('textNoteInput');
+            inp.value = '';
+            inp.focus();
+          } else if (scoreState.tool === 'eraser') {
+            scoreState.isDrawing = true;
+            eraseNear(slot.pageNum, pos.x, pos.y);
+          }
+        });
+
+        canvas.addEventListener('pointermove', (e) => {
+          if (!scoreState.isDrawing || scoreState.activeSlotIdx !== slotIdx || !slot.pageNum) return;
+          e.preventDefault();
+          const pos = getNormPos(canvas, e);
+          if (scoreState.tool === 'eraser') {
+            eraseNear(slot.pageNum, pos.x, pos.y);
+          } else if (scoreState.activeStroke) {
+            scoreState.activeStroke.points.push({ x: pos.x, y: pos.y });
+            redrawSlotAnnotations(slot);
+          }
+        });
+
+        function finishPointer() {
+          if (!scoreState.isDrawing || scoreState.activeSlotIdx !== slotIdx) return;
+          scoreState.isDrawing = false;
+          if (scoreState.activeStroke && slot.pageNum) {
+            const item = scoreState.activeStroke;
+            getPageItems(slot.pageNum).push(item);
+            scoreState.undoHistory.push({ page: slot.pageNum, item });
+            scoreState.activeStroke = null;
+            scoreState.redoHistory = [];
+            saveAnnotationsToStorage();
+            redrawAllAnnotations();
+          }
+        }
+
+        canvas.addEventListener('pointerup', finishPointer);
+        canvas.addEventListener('pointercancel', finishPointer);
+      });
+
+      // Text Note Popover Actions
+      function commitTextNote() {
+        const inp = document.getElementById('textNoteInput');
+        const val = inp.value.trim();
+        document.getElementById('textInputBox').classList.add('hidden');
+        if (val && scoreState.pendingTextTarget) {
+          const { pageNum, x, y } = scoreState.pendingTextTarget;
+          const item = {
+            type: 'text',
+            text: val,
+            color: scoreState.color,
+            size: scoreState.size,
+            x,
+            y
+          };
+          getPageItems(pageNum).push(item);
+          scoreState.undoHistory.push({ page: pageNum, item });
+          scoreState.redoHistory = [];
+          saveAnnotationsToStorage();
+          redrawAllAnnotations();
+        }
+        scoreState.pendingTextTarget = null;
+      }
+
+      document.getElementById('textNoteOkBtn').addEventListener('click', commitTextNote);
+      document.getElementById('textNoteCancelBtn').addEventListener('click', () => {
+        document.getElementById('textInputBox').classList.add('hidden');
+        scoreState.pendingTextTarget = null;
+      });
+      document.getElementById('textNoteInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') commitTextNote();
+        if (e.key === 'Escape') {
+          document.getElementById('textInputBox').classList.add('hidden');
+          scoreState.pendingTextTarget = null;
+        }
+      });
+
+      // Tool Selection
+      function setTool(toolName) {
+        scoreState.tool = toolName;
+        document.querySelectorAll('.tool-btn').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.tool === toolName);
+        });
+        document.getElementById('stampBar').classList.toggle('hidden', toolName !== 'stamp');
+        document.getElementById('textInputBox').classList.add('hidden');
+
+        const cursorClass =
+          toolName === 'pan' ? 'pan-active' :
+          toolName === 'stamp' ? 'stamp-active' :
+          toolName === 'text' ? 'text-active' :
+          toolName === 'eraser' ? 'eraser-active' : 'draw-active';
+
+        pageSlots.forEach((slot) => {
+          slot.annotCanvas.className = 'annot-canvas absolute inset-0 w-full h-full ' + cursorClass;
+        });
+
+        if (toolName === 'highlighter' && scoreState.color === '#334155') {
+          setColor('#eab308');
+        }
+      }
+
+      document.querySelectorAll('.tool-btn').forEach((btn) => {
+        btn.addEventListener('click', () => setTool(btn.dataset.tool));
+      });
+
+      function setColor(hex) {
+        scoreState.color = hex;
+        document.querySelectorAll('.color-dot').forEach((dot) => {
+          const active = dot.dataset.color === hex;
+          dot.classList.toggle('ring-2', active);
+          dot.classList.toggle('ring-indigo-500', active);
+          dot.classList.toggle('ring-1', !active);
+          dot.classList.toggle('ring-slate-300', !active);
+        });
+      }
+
+      document.querySelectorAll('.color-dot').forEach((dot) => {
+        dot.addEventListener('click', () => setColor(dot.dataset.color));
+      });
+
+      document.querySelectorAll('.size-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          scoreState.size = Number(btn.dataset.size);
+          document.querySelectorAll('.size-btn').forEach((b) => {
+            const act = b === btn;
+            b.classList.toggle('bg-white', act);
+            b.classList.toggle('text-indigo-600', act);
+            b.classList.toggle('shadow-sm', act);
+            b.classList.toggle('text-slate-600', !act);
+          });
+        });
+      });
+
+      document.querySelectorAll('.stamp-choice').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          scoreState.stamp = btn.dataset.stamp;
+          document.querySelectorAll('.stamp-choice').forEach((b) => {
+            const act = b === btn;
+            b.classList.toggle('bg-indigo-600', act);
+            b.classList.toggle('text-white', act);
+            b.classList.toggle('shadow-sm', act);
+            b.classList.toggle('bg-white', !act);
+            b.classList.toggle('text-slate-800', !act);
+          });
+        });
+      });
+
+      // Undo / Redo / Clear / Export
+      document.getElementById('undoBtn').addEventListener('click', () => {
+        if (scoreState.undoHistory.length === 0) return;
+        const entry = scoreState.undoHistory.pop();
+        const items = getPageItems(entry.page);
+        const idx = items.lastIndexOf(entry.item);
+        if (idx !== -1) items.splice(idx, 1);
+        scoreState.redoHistory.push(entry);
+        saveAnnotationsToStorage();
+        redrawAllAnnotations();
+      });
+
+      document.getElementById('redoBtn').addEventListener('click', () => {
+        if (scoreState.redoHistory.length === 0) return;
+        const entry = scoreState.redoHistory.pop();
+        getPageItems(entry.page).push(entry.item);
+        scoreState.undoHistory.push(entry);
+        saveAnnotationsToStorage();
+        redrawAllAnnotations();
+      });
+
+      const clearConfirmPop = document.getElementById('clearConfirmPop');
+      document.getElementById('clearPageBtn').addEventListener('click', () => {
+        clearConfirmPop.classList.toggle('hidden');
+      });
+      document.getElementById('cancelClearBtn').addEventListener('click', () => {
+        clearConfirmPop.classList.add('hidden');
+      });
+      document.getElementById('confirmClearBtn').addEventListener('click', () => {
+        const visible = getVisiblePages();
+        visible.forEach((p) => {
+          scoreState.pages[p] = [];
+        });
+        scoreState.undoHistory = scoreState.undoHistory.filter((e) => !visible.includes(e.page));
+        scoreState.redoHistory = scoreState.redoHistory.filter((e) => !visible.includes(e.page));
+        clearConfirmPop.classList.add('hidden');
+        saveAnnotationsToStorage();
+        redrawAllAnnotations();
+        showToast('表示中ページの書き込みを消去しました');
+      });
+
+      function formatDateTimeFilename() {
+        const now = new Date();
+        const yyyy = now.getFullYear();
+        const mm = String(now.getMonth() + 1).padStart(2, '0');
+        const dd = String(now.getDate()).padStart(2, '0');
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mi = String(now.getMinutes()).padStart(2, '0');
+        const ss = String(now.getSeconds()).padStart(2, '0');
+        return yyyy + mm + dd + '_' + hh + mi + ss + '.pdf';
+      }
+
+      document.getElementById('exportPdfBtn').addEventListener('click', async () => {
+        if (!window.jspdf || !window.jspdf.jsPDF) {
+          showToast('PDF出力ライブラリを読み込めませんでした');
+          return;
+        }
+        const btn = document.getElementById('exportPdfBtn');
+        const label = document.getElementById('exportPdfLabel');
+        btn.disabled = true;
+        btn.classList.add('opacity-60');
+        const prevLabel = label.textContent;
+
+        try {
+          const { jsPDF } = window.jspdf;
+          const offCanvas = document.createElement('canvas');
+          const offCtx = offCanvas.getContext('2d');
+          let doc = null;
+
+          for (let p = 1; p <= scoreState.totalPages; p++) {
+            label.textContent = '出力中 (' + p + '/' + scoreState.totalPages + ')';
+            let pageWpt = 595.28;
+            let pageHpt = 841.89;
+
+            if (scoreState.mode === 'pdf' && scoreState.pdfDoc) {
+              const page = await scoreState.pdfDoc.getPage(p);
+              const vp1 = page.getViewport({ scale: 1 });
+              pageWpt = vp1.width;
+              pageHpt = vp1.height;
+              const renderScale = Math.min(2.0, 1800 / Math.max(vp1.width, vp1.height));
+              const vp = page.getViewport({ scale: renderScale });
+              offCanvas.width = Math.round(vp.width);
+              offCanvas.height = Math.round(vp.height);
+              offCtx.setTransform(1, 0, 0, 1, 0, 0);
+              offCtx.fillStyle = '#ffffff';
+              offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+              await page.render({ canvasContext: offCtx, viewport: vp }).promise;
+            } else if (scoreState.mode === 'image' && scoreState.imgElement) {
+              const natW = scoreState.imgElement.naturalWidth;
+              const natH = scoreState.imgElement.naturalHeight;
+              const maxDim = 2000;
+              const ratio = Math.min(1, maxDim / Math.max(natW, natH));
+              offCanvas.width = Math.round(natW * ratio);
+              offCanvas.height = Math.round(natH * ratio);
+              offCtx.setTransform(1, 0, 0, 1, 0, 0);
+              offCtx.fillStyle = '#ffffff';
+              offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+              offCtx.drawImage(scoreState.imgElement, 0, 0, offCanvas.width, offCanvas.height);
+              if (natW > natH) {
+                pageWpt = 841.89;
+                pageHpt = 841.89 * (natH / natW);
+              } else {
+                pageWpt = 595.28;
+                pageHpt = 595.28 * (natH / natW);
+              }
+            } else {
+              const s = 2;
+              offCanvas.width = 794 * s;
+              offCanvas.height = 1123 * s;
+              offCtx.setTransform(s, 0, 0, s, 0, 0);
+              renderSampleScore(offCtx, p, 794, 1123);
+              offCtx.setTransform(1, 0, 0, 1, 0, 0);
+            }
+
+            // Bake vector annotations for page p directly onto the rendered page
+            const items = getPageItems(p);
+            for (const item of items) {
+              drawItemOnContext(offCtx, item, offCanvas.width, offCanvas.height);
+            }
+
+            const imgData = offCanvas.toDataURL('image/jpeg', 0.92);
+            const orient = pageWpt > pageHpt ? 'landscape' : 'portrait';
+            if (p === 1) {
+              doc = new jsPDF({
+                orientation: orient,
+                unit: 'pt',
+                format: [pageWpt, pageHpt],
+                compress: true
+              });
+            } else {
+              doc.addPage([pageWpt, pageHpt], orient);
+            }
+            doc.addImage(imgData, 'JPEG', 0, 0, pageWpt, pageHpt, undefined, 'FAST');
+          }
+
+          if (doc) {
+            const filename = formatDateTimeFilename();
+            doc.save(filename);
+            showToast(filename + ' を保存しました');
+          }
+        } catch (err) {
+          showToast('PDFの書き出しに失敗しました');
+        } finally {
+          label.textContent = prevLabel;
+          btn.disabled = false;
+          btn.classList.remove('opacity-60');
+        }
+      });
+
+      // Spread Toggle (1-Page vs 2-Page Spread in Landscape)
+      document.querySelectorAll('.spread-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          scoreState.landscapeSpread = Number(btn.dataset.spread);
+          scoreState.fitMode = 'auto';
+          renderCurrentView();
+        });
+      });
+
+      // Page Navigation & Touch/Swipe Page Turning
+      function showTurnFlash(side) {
+        const el = document.getElementById(side === 'left' ? 'turnFlashLeft' : 'turnFlashRight');
+        el.classList.remove('hidden', 'turn-flash');
+        void el.offsetWidth; // restart animation
+        el.classList.add('turn-flash');
+        setTimeout(() => el.classList.add('hidden'), 290);
+      }
+
+      function goToPrevPage(withFlash) {
+        const step = getEffectivePageCount();
+        if (scoreState.currentPage > 1) {
+          scoreState.currentPage = Math.max(1, scoreState.currentPage - step);
+          renderCurrentView();
+          if (withFlash) showTurnFlash('left');
+        }
+      }
+
+      function goToNextPage(withFlash) {
+        const step = getEffectivePageCount();
+        const next = scoreState.currentPage + step;
+        if (next <= scoreState.totalPages) {
+          scoreState.currentPage = next;
+          renderCurrentView();
+          if (withFlash) showTurnFlash('right');
+        }
+      }
+
+      document.getElementById('prevPageBtn').addEventListener('click', () => goToPrevPage(false));
+      document.getElementById('nextPageBtn').addEventListener('click', () => goToNextPage(false));
+
+      // Touch / Tap & Swipe on sheet music to turn pages in 譜めくり (pan) mode
+      let touchNavStart = null;
+      scoreViewport.addEventListener('pointerdown', (e) => {
+        if (scoreState.tool !== 'pan') return;
+        if (e.target.closest('#textInputBox')) return;
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        touchNavStart = {
+          x: e.clientX,
+          y: e.clientY,
+          time: performance.now()
+        };
+      });
+
+      scoreViewport.addEventListener('pointerup', (e) => {
+        if (scoreState.tool !== 'pan' || !touchNavStart) return;
+        const dx = e.clientX - touchNavStart.x;
+        const dy = e.clientY - touchNavStart.y;
+        const dt = performance.now() - touchNavStart.time;
+        touchNavStart = null;
+
+        // Horizontal swipe (left = next page, right = prev page)
+        if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 600) {
+          if (dx < 0) goToNextPage(true);
+          else goToPrevPage(true);
+          return;
+        }
+
+        // Quick tap: left 35% = prev page, right 35% = next page, center 30% = toggle floating bars
+        if (Math.hypot(dx, dy) < 16 && dt < 400) {
+          const rect = spreadWrapper.getBoundingClientRect();
+          const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+          if (relX >= 0.65) {
+            goToNextPage(true);
+          } else if (relX <= 0.35) {
+            goToPrevPage(true);
+          } else {
+            toggleOverlayBars();
+          }
+        }
+      });
+
+      scoreViewport.addEventListener('pointercancel', () => {
+        touchNavStart = null;
+      });
+
+      document.getElementById('zoomInBtn').addEventListener('click', () => {
+        scoreState.fitMode = 'manual';
+        scoreState.scale = Math.min(2.4, Math.round((scoreState.scale + 0.15) * 100) / 100);
+        renderCurrentView();
+      });
+
+      document.getElementById('zoomOutBtn').addEventListener('click', () => {
+        scoreState.fitMode = 'manual';
+        scoreState.scale = Math.max(0.35, Math.round((scoreState.scale - 0.15) * 100) / 100);
+        renderCurrentView();
+      });
+
+      document.getElementById('zoomFitBtn').addEventListener('click', () => {
+        scoreState.fitMode = 'auto';
+        renderCurrentView();
+      });
+
+      // Responsive orientation / resize listener
+      let resizeTimer = null;
+      let lastLandscape = isLandscapeViewport();
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          const nowLandscape = isLandscapeViewport();
+          if (nowLandscape !== lastLandscape) {
+            lastLandscape = nowLandscape;
+            scoreState.fitMode = 'auto';
+          }
+          renderCurrentView();
+        }, 120);
+      });
+
+      // File Upload (PDF or Image)
+      const fileInput = document.getElementById('fileInput');
+      document.getElementById('openFileBtn').addEventListener('click', () => fileInput.click());
+
+      async function handleUploadedFile(file) {
+        if (!file) return;
+        const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+        const isImg = file.type.startsWith('image/');
+
+        if (isPdf) {
+          if (typeof pdfjsLib === 'undefined') {
+            showToast('PDF読み込みライブラリを初期化できませんでした');
+            return;
+          }
+          try {
+            showToast('PDFを読み込み中...');
+            const buf = await file.arrayBuffer();
+            const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+            scoreState.mode = 'pdf';
+            scoreState.pdfDoc = pdf;
+            scoreState.imgElement = null;
+            scoreState.docTitle = file.name;
+            scoreState.docId = 'pdf_' + file.name + '_' + pdf.numPages;
+            scoreState.currentPage = 1;
+            scoreState.totalPages = pdf.numPages;
+            scoreState.pages = loadAnnotationsFromStorage(scoreState.docId);
+            scoreState.undoHistory = [];
+            scoreState.redoHistory = [];
+            scoreState.fitMode = 'auto';
+
+            const firstPage = await pdf.getPage(1);
+            const vp = firstPage.getViewport({ scale: 1 });
+            scoreState.baseWidth = vp.width;
+            scoreState.baseHeight = vp.height;
+            await renderCurrentView();
+            showToast('PDFを読み込みました（全' + pdf.numPages + 'ページ）');
+          } catch (err) {
+            showToast('PDFの読み込みに失敗しました');
+          }
+        } else if (isImg) {
+          const url = URL.createObjectURL(file);
+          const img = new Image();
+          img.onload = () => {
+            scoreState.mode = 'image';
+            scoreState.pdfDoc = null;
+            scoreState.imgElement = img;
+            scoreState.docTitle = file.name;
+            scoreState.docId = 'img_' + file.name;
+            scoreState.currentPage = 1;
+            scoreState.totalPages = 1;
+            scoreState.baseWidth = img.naturalWidth;
+            scoreState.baseHeight = img.naturalHeight;
+            scoreState.pages = loadAnnotationsFromStorage(scoreState.docId);
+            scoreState.undoHistory = [];
+            scoreState.redoHistory = [];
+            scoreState.fitMode = 'auto';
+            renderCurrentView();
+            showToast('楽譜画像を読み込みました');
+          };
+          img.src = url;
+        } else {
+          showToast('PDFまたは画像ファイルを選択してください');
+        }
+      }
+
+      fileInput.addEventListener('change', (e) => {
+        if (e.target.files && e.target.files[0]) {
+          handleUploadedFile(e.target.files[0]);
+          fileInput.value = '';
+        }
+      });
+
+      document.getElementById('loadSampleBtn').addEventListener('click', () => {
+        scoreState.mode = 'sample';
+        scoreState.pdfDoc = null;
+        scoreState.imgElement = null;
+        scoreState.docTitle = 'サンプル楽譜（Violin I パート譜）';
+        scoreState.docId = 'sample_violin_1_v2';
+        scoreState.currentPage = 1;
+        scoreState.totalPages = 4;
+        scoreState.baseWidth = 794;
+        scoreState.baseHeight = 1123;
+        scoreState.pages = loadAnnotationsFromStorage(scoreState.docId);
+        scoreState.undoHistory = [];
+        scoreState.redoHistory = [];
+        scoreState.fitMode = 'auto';
+        renderCurrentView();
+        showToast('サンプル楽譜を表示しました');
+      });
+
+      // Drag & Drop support
+      const dropOverlay = document.getElementById('dropOverlay');
+      window.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropOverlay.classList.remove('hidden');
+      });
+      window.addEventListener('dragleave', (e) => {
+        if (e.relatedTarget === null) dropOverlay.classList.add('hidden');
+      });
+      window.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropOverlay.classList.add('hidden');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+          handleUploadedFile(e.dataTransfer.files[0]);
+        }
+      });
+
+      // Keyboard shortcuts
+      window.addEventListener('keydown', (e) => {
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+          e.preventDefault();
+          document.getElementById('undoBtn').click();
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+          e.preventDefault();
+          document.getElementById('redoBtn').click();
+        } else if (e.key === 'ArrowLeft') {
+          document.getElementById('prevPageBtn').click();
+        } else if (e.key === 'ArrowRight') {
+          document.getElementById('nextPageBtn').click();
+        } else if (e.key === 'Escape') {
+          closeDrawer();
+        }
+      });
+
+      // ========================
+      // 2. FLOATING OVERLAY BARS & TOOLS DRAWER
+      // ========================
+      const topOverlayBars = document.getElementById('topOverlayBars');
+      const bottomOverlayBar = document.getElementById('bottomOverlayBar');
+      const compactHud = document.getElementById('compactHud');
+      const compactPageBadge = document.getElementById('compactPageBadge');
+      let barsVisible = false;
+
+      function setOverlayBarsVisible(show) {
+        barsVisible = show;
+        topOverlayBars.classList.toggle('-translate-y-full', !show);
+        bottomOverlayBar.classList.toggle('translate-y-full', !show);
+        compactHud.classList.toggle('opacity-0', show);
+        compactHud.classList.toggle('pointer-events-none', show);
+        compactPageBadge.classList.toggle('opacity-0', show);
+      }
+
+      function toggleOverlayBars() {
+        setOverlayBarsVisible(!barsVisible);
+      }
+
+      document.getElementById('hudOpenMenuBtn').addEventListener('click', () => setOverlayBarsVisible(true));
+      document.getElementById('hideBarsBtn').addEventListener('click', () => setOverlayBarsVisible(false));
+      document.getElementById('hudQuickPenBtn').addEventListener('click', () => {
+        setTool('pen');
+        setOverlayBarsVisible(true);
+      });
+      document.getElementById('hudQuickToolsBtn').addEventListener('click', () => openDrawer());
+      document.getElementById('hudMetroPill').addEventListener('click', () => {
+        switchTab('metronome');
+        openDrawer();
+      });
+      document.getElementById('hudRecPill').addEventListener('click', () => {
+        switchTab('recorder');
+        openDrawer();
+      });
+
+      const toolsSidebar = document.getElementById('toolsSidebar');
+      const drawerBackdrop = document.getElementById('drawerBackdrop');
+
+      function openDrawer() {
+        toolsSidebar.classList.remove('translate-x-full');
+        drawerBackdrop.classList.remove('hidden');
+      }
+      function closeDrawer() {
+        toolsSidebar.classList.add('translate-x-full');
+        drawerBackdrop.classList.add('hidden');
+      }
+
+      document.getElementById('toggleToolsBtn').addEventListener('click', () => {
+        if (toolsSidebar.classList.contains('translate-x-full')) openDrawer();
+        else closeDrawer();
+      });
+      document.getElementById('closeToolsBtn').addEventListener('click', closeDrawer);
+      drawerBackdrop.addEventListener('click', closeDrawer);
+
+      function switchTab(tabName) {
+        document.querySelectorAll('.side-tab').forEach((btn) => {
+          const active = btn.dataset.tab === tabName;
+          btn.classList.toggle('bg-white', active);
+          btn.classList.toggle('text-indigo-700', active);
+          btn.classList.toggle('font-bold', active);
+          btn.classList.toggle('shadow-sm', active);
+          btn.classList.toggle('border', active);
+          btn.classList.toggle('border-slate-200/70', active);
+          btn.classList.toggle('text-slate-600', !active);
+          btn.classList.toggle('font-semibold', !active);
+        });
+        ['tuner', 'metronome', 'recorder'].forEach((t) => {
+          document.getElementById('panel-' + t).classList.toggle('hidden', t !== tabName);
+        });
+      }
+
+      document.querySelectorAll('.side-tab').forEach((btn) => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+      });
+
+      document.getElementById('headerMetroPill').addEventListener('click', () => {
+        switchTab('metronome');
+        openDrawer();
+      });
+      document.getElementById('headerRecPill').addEventListener('click', () => {
+        switchTab('recorder');
+        openDrawer();
+      });
+
+      // ========================
+      // 3. CHROMATIC TUNER & REFERENCE TONE
+      // ========================
+      const NOTE_NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
+      const tunerState = {
+        running: false,
+        a4: 442,
+        transpose: 0,
+        stream: null,
+        analyser: null,
+        source: null,
+        rafId: null,
+        buffer: new Float32Array(2048),
+        smoothFreq: null,
+        toneOsc: null,
+        toneGain: null,
+        activeToneMidi: null
+      };
+
+      function updateA4UI() {
+        document.getElementById('a4Value').textContent = tunerState.a4 + ' Hz';
+        document.querySelectorAll('.a4-preset').forEach((b) => {
+          const act = Number(b.dataset.a4) === tunerState.a4;
+          b.classList.toggle('bg-indigo-50', act);
+          b.classList.toggle('border-indigo-300', act);
+          b.classList.toggle('text-indigo-700', act);
+          b.classList.toggle('font-semibold', act);
+          b.classList.toggle('bg-white', !act);
+          b.classList.toggle('border-slate-200', !act);
+          b.classList.toggle('text-slate-600', !act);
+        });
+        if (tunerState.toneOsc && tunerState.activeToneMidi !== null) {
+          const freq = tunerState.a4 * Math.pow(2, (tunerState.activeToneMidi - 69) / 12);
+          tunerState.toneOsc.frequency.setTargetAtTime(freq, getAudioContext().currentTime, 0.02);
+        }
+      }
+
+      document.getElementById('a4DownBtn').addEventListener('click', () => {
+        tunerState.a4 = Math.max(436, tunerState.a4 - 1);
+        updateA4UI();
+      });
+      document.getElementById('a4UpBtn').addEventListener('click', () => {
+        tunerState.a4 = Math.min(448, tunerState.a4 + 1);
+        updateA4UI();
+      });
+      document.querySelectorAll('.a4-preset').forEach((b) => {
+        b.addEventListener('click', () => {
+          tunerState.a4 = Number(b.dataset.a4);
+          updateA4UI();
+        });
+      });
+
+      document.querySelectorAll('.trans-btn').forEach((b) => {
+        b.addEventListener('click', () => {
+          tunerState.transpose = Number(b.dataset.trans);
+          document.querySelectorAll('.trans-btn').forEach((x) => {
+            const act = x === b;
+            x.classList.toggle('bg-indigo-600', act);
+            x.classList.toggle('text-white', act);
+            x.classList.toggle('font-bold', act);
+            x.classList.toggle('bg-white', !act);
+            x.classList.toggle('border', !act);
+            x.classList.toggle('border-slate-200', !act);
+            x.classList.toggle('text-slate-700', !act);
+          });
+        });
+      });
+
+      function autoCorrelate(buf, sampleRate) {
+        const SIZE = buf.length;
+        let rms = 0;
+        for (let i = 0; i < SIZE; i++) rms += buf[i] * buf[i];
+        rms = Math.sqrt(rms / SIZE);
+        if (rms < 0.012) return -1;
+
+        let r1 = 0, r2 = SIZE - 1;
+        const thres = 0.2;
+        for (let i = 0; i < SIZE / 2; i++) {
+          if (Math.abs(buf[i]) < thres) { r1 = i; break; }
+        }
+        for (let i = 1; i < SIZE / 2; i++) {
+          if (Math.abs(buf[SIZE - i]) < thres) { r2 = SIZE - i; break; }
+        }
+        const trimmed = buf.slice(r1, r2);
+        const n = trimmed.length;
+        if (n < 64) return -1;
+
+        const c = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+          let sum = 0;
+          for (let j = 0; j < n - i; j++) {
+            sum += trimmed[j] * trimmed[j + i];
+          }
+          c[i] = sum;
+        }
+
+        let d = 0;
+        while (d < n - 1 && c[d] > c[d + 1]) d++;
+        let maxval = -1, maxpos = -1;
+        for (let i = d; i < n; i++) {
+          if (c[i] > maxval) {
+            maxval = c[i];
+            maxpos = i;
+          }
+        }
+        if (maxpos <= 0 || maxpos >= n - 1) return -1;
+
+        const x1 = c[maxpos - 1], x2 = c[maxpos], x3 = c[maxpos + 1];
+        const a = (x1 + x3 - 2 * x2) / 2;
+        const b = (x3 - x1) / 2;
+        const T0 = a ? maxpos - b / (2 * a) : maxpos;
+        const freq = sampleRate / T0;
+        if (freq < 55 || freq > 2600) return -1;
+        return freq;
+      }
+
+      function updateTunerLoop() {
+        if (!tunerState.running) return;
+        tunerState.analyser.getFloatTimeDomainData(tunerState.buffer);
+        const rawFreq = autoCorrelate(tunerState.buffer, sharedAudioCtx.sampleRate);
+
+        const noteEl = document.getElementById('tunerNote');
+        const octEl = document.getElementById('tunerOctave');
+        const freqEl = document.getElementById('tunerFreq');
+        const centsEl = document.getElementById('tunerCents');
+        const needleEl = document.getElementById('tunerNeedle');
+        const hintEl = document.getElementById('tunerHint');
+
+        if (rawFreq > 0) {
+          tunerState.smoothFreq = tunerState.smoothFreq
+            ? tunerState.smoothFreq * 0.72 + rawFreq * 0.28
+            : rawFreq;
+          const freq = tunerState.smoothFreq;
+          const exactMidi = 69 + 12 * Math.log2(freq / tunerState.a4);
+          const nearestMidi = Math.round(exactMidi);
+          const cents = Math.round((exactMidi - nearestMidi) * 100);
+
+          const dispMidi = nearestMidi + tunerState.transpose;
+          const noteName = NOTE_NAMES[((dispMidi % 12) + 12) % 12];
+          const octave = Math.floor(dispMidi / 12) - 1;
+
+          noteEl.textContent = noteName;
+          octEl.textContent = String(octave);
+          freqEl.textContent = freq.toFixed(1) + ' Hz';
+          centsEl.textContent = (cents > 0 ? '+' : '') + cents + ' ct';
+
+          const clamped = Math.max(-50, Math.min(50, cents));
+          needleEl.style.left = (50 + clamped) + '%';
+
+          if (Math.abs(cents) <= 5) {
+            noteEl.className = 'text-5xl font-bold tracking-tight text-emerald-400';
+            needleEl.className = 'tuner-needle absolute top-0.5 bottom-0.5 w-2.5 rounded-full bg-emerald-400 -translate-x-1/2 shadow';
+            centsEl.className = 'font-mono font-semibold text-emerald-400';
+            hintEl.textContent = 'ぴったり！';
+            hintEl.className = 'text-center text-xs font-bold mt-2 text-emerald-400 h-4';
+          } else if (cents > 5) {
+            noteEl.className = 'text-5xl font-bold tracking-tight text-amber-300';
+            needleEl.className = 'tuner-needle absolute top-0.5 bottom-0.5 w-2.5 rounded-full bg-rose-400 -translate-x-1/2 shadow';
+            centsEl.className = 'font-mono font-semibold text-rose-400';
+            hintEl.textContent = '少し高い (♯)';
+            hintEl.className = 'text-center text-xs font-semibold mt-2 text-rose-300 h-4';
+          } else {
+            noteEl.className = 'text-5xl font-bold tracking-tight text-amber-300';
+            needleEl.className = 'tuner-needle absolute top-0.5 bottom-0.5 w-2.5 rounded-full bg-amber-400 -translate-x-1/2 shadow';
+            centsEl.className = 'font-mono font-semibold text-amber-400';
+            hintEl.textContent = '少し低い (♭)';
+            hintEl.className = 'text-center text-xs font-semibold mt-2 text-amber-300 h-4';
+          }
+        } else {
+          tunerState.smoothFreq = null;
+          hintEl.textContent = '音を聴き取っています...';
+          hintEl.className = 'text-center text-xs font-medium mt-2 text-slate-400 h-4';
+        }
+
+        tunerState.rafId = requestAnimationFrame(updateTunerLoop);
+      }
+
+      async function toggleTuner() {
+        const btn = document.getElementById('tunerToggleBtn');
+        const errEl = document.getElementById('tunerErrorMsg');
+        const badge = document.getElementById('tunerStatusBadge');
+        errEl.classList.add('hidden');
+
+        if (tunerState.running) {
+          tunerState.running = false;
+          if (tunerState.rafId) cancelAnimationFrame(tunerState.rafId);
+          if (tunerState.stream) tunerState.stream.getTracks().forEach((t) => t.stop());
+          tunerState.stream = null;
+          tunerState.smoothFreq = null;
+          btn.innerHTML = '<i data-lucide="mic" class="w-4 h-4"></i><span>チューナーを開始</span>';
+          btn.classList.replace('bg-rose-600', 'bg-indigo-500');
+          btn.classList.replace('hover:bg-rose-500', 'hover:bg-indigo-400');
+          badge.textContent = '待機中';
+          badge.className = 'px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-medium';
+          document.getElementById('tabDotTuner').classList.add('hidden');
+          if (typeof lucide !== 'undefined') lucide.createIcons();
+          return;
+        }
+
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error('お使いのブラウザ環境ではマイク機能が利用できません。下の「基準音を鳴らす」で耳チューニングをご利用ください。');
+          }
+          const ctx = getAudioContext();
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+          });
+          tunerState.stream = stream;
+          tunerState.source = ctx.createMediaStreamSource(stream);
+          tunerState.analyser = ctx.createAnalyser();
+          tunerState.analyser.fftSize = 2048;
+          tunerState.source.connect(tunerState.analyser);
+          tunerState.running = true;
+
+          btn.innerHTML = '<i data-lucide="square" class="w-4 h-4"></i><span>チューナーを停止</span>';
+          btn.classList.replace('bg-indigo-500', 'bg-rose-600');
+          btn.classList.replace('hover:bg-indigo-400', 'hover:bg-rose-500');
+          badge.textContent = '計測中';
+          badge.className = 'px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold';
+          document.getElementById('tabDotTuner').classList.remove('hidden');
+          if (typeof lucide !== 'undefined') lucide.createIcons();
+
+          updateTunerLoop();
+        } catch (err) {
+          errEl.textContent = err && err.message ? err.message : 'マイクへのアクセスが許可されませんでした。設定を確認してください。';
+          errEl.classList.remove('hidden');
+        }
+      }
+
+      document.getElementById('tunerToggleBtn').addEventListener('click', toggleTuner);
+
+      function stopRefTone() {
+        if (tunerState.toneOsc) {
+          try {
+            tunerState.toneGain.gain.setTargetAtTime(0.0001, getAudioContext().currentTime, 0.02);
+            tunerState.toneOsc.stop(getAudioContext().currentTime + 0.06);
+          } catch (e) {}
+          tunerState.toneOsc = null;
+          tunerState.toneGain = null;
+          tunerState.activeToneMidi = null;
+        }
+        document.getElementById('stopToneBtn').classList.add('hidden');
+        document.querySelectorAll('.ref-tone-btn').forEach((b) => {
+          b.classList.remove('bg-indigo-600', 'text-white', 'border-indigo-600');
+          b.classList.add('bg-slate-50', 'text-slate-800', 'border-slate-200');
+        });
+      }
+
+      function playRefTone(midi, clickedBtn) {
+        if (tunerState.activeToneMidi === midi) {
+          stopRefTone();
+          return;
+        }
+        stopRefTone();
+        const ctx = getAudioContext();
+        const freq = tunerState.a4 * Math.pow(2, (midi - 69) / 12);
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.value = freq;
+
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = freq * 2.5;
+
+        const vol = Number(document.getElementById('toneVolSlider').value);
+        gain.gain.setValueAtTime(0.001, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(vol, ctx.currentTime + 0.04);
+
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+
+        tunerState.toneOsc = osc;
+        tunerState.toneGain = gain;
+        tunerState.activeToneMidi = midi;
+
+        document.getElementById('stopToneBtn').classList.remove('hidden');
+        clickedBtn.classList.remove('bg-slate-50', 'text-slate-800', 'border-slate-200');
+        clickedBtn.classList.add('bg-indigo-600', 'text-white', 'border-indigo-600');
+      }
+
+      document.querySelectorAll('.ref-tone-btn').forEach((btn) => {
+        btn.addEventListener('click', () => playRefTone(Number(btn.dataset.midi), btn));
+      });
+      document.getElementById('stopToneBtn').addEventListener('click', stopRefTone);
+      document.getElementById('toneVolSlider').addEventListener('input', (e) => {
+        if (tunerState.toneGain) {
+          tunerState.toneGain.gain.setTargetAtTime(Number(e.target.value), getAudioContext().currentTime, 0.02);
+        }
+      });
+
+      // ========================
+      // 4. PRECISION METRONOME
+      // ========================
+      const metroState = {
+        running: false,
+        bpm: 100,
+        beatsPerBar: 4,
+        subdiv: 1,
+        soundType: 'digital',
+        currentSubBeat: 0,
+        nextNoteTime: 0,
+        timerId: null,
+        tapTimes: []
+      };
+
+      function getTempoMarking(bpm) {
+        if (bpm < 56) return 'Largo';
+        if (bpm < 68) return 'Adagio';
+        if (bpm < 84) return 'Andante';
+        if (bpm < 108) return 'Moderato';
+        if (bpm < 126) return 'Allegretto';
+        if (bpm < 160) return 'Allegro';
+        if (bpm < 192) return 'Vivace';
+        return 'Presto';
+      }
+
+      function renderBeatDots() {
+        const box = document.getElementById('beatDotsContainer');
+        const count = metroState.beatsPerBar === 0 ? 4 : metroState.beatsPerBar;
+        box.innerHTML = '';
+        for (let i = 0; i < count; i++) {
+          const dot = document.createElement('div');
+          dot.className = 'beat-dot w-3.5 h-3.5 rounded-full bg-slate-700';
+          dot.dataset.beatIdx = String(i);
+          box.appendChild(dot);
+        }
+      }
+
+      function flashBeatDot(beatIdx, isAccent) {
+        const dots = document.querySelectorAll('#beatDotsContainer .beat-dot');
+        dots.forEach((d, idx) => {
+          d.classList.remove('active-accent', 'active-normal');
+          if (idx === beatIdx) {
+            d.classList.add(isAccent ? 'active-accent' : 'active-normal');
+          }
+        });
+      }
+
+      function updateBpmUI() {
+        document.getElementById('bpmDisplay').textContent = String(metroState.bpm);
+        document.getElementById('bpmSlider').value = String(metroState.bpm);
+        document.getElementById('tempoMarking').textContent = getTempoMarking(metroState.bpm);
+        document.getElementById('headerMetroText').textContent = '♩=' + metroState.bpm;
+        document.getElementById('hudMetroText').textContent = '♩=' + metroState.bpm;
+      }
+
+      function scheduleClick(time, isMainBeat, isAccent) {
+        const ctx = getAudioContext();
+        const vol = Number(document.getElementById('metroVolSlider').value);
+        const masterGain = ctx.createGain();
+        masterGain.gain.setValueAtTime(isMainBeat ? vol : vol * 0.52, time);
+        masterGain.connect(ctx.destination);
+
+        // Short crisp high-frequency transient click so the beat cuts through instruments
+        const clickOsc = ctx.createOscillator();
+        const clickGain = ctx.createGain();
+        clickOsc.type = 'triangle';
+        clickOsc.frequency.setValueAtTime(isAccent ? 4200 : 3200, time);
+        clickOsc.frequency.exponentialRampToValueAtTime(900, time + 0.014);
+        clickGain.gain.setValueAtTime(0.001, time);
+        clickGain.gain.linearRampToValueAtTime(isAccent ? 0.7 : 0.45, time + 0.0015);
+        clickGain.gain.exponentialRampToValueAtTime(0.001, time + 0.016);
+        clickOsc.connect(clickGain);
+        clickGain.connect(masterGain);
+        clickOsc.start(time);
+        clickOsc.stop(time + 0.02);
+
+        if (metroState.soundType === 'wood') {
+          // Punchy resonant woodblock with sharp pitch drop
+          const osc = ctx.createOscillator();
+          const filter = ctx.createBiquadFilter();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          const baseFreq = isAccent ? 1560 : (isMainBeat ? 1120 : 840);
+          osc.frequency.setValueAtTime(baseFreq * 1.18, time);
+          osc.frequency.exponentialRampToValueAtTime(baseFreq, time + 0.018);
+
+          filter.type = 'bandpass';
+          filter.frequency.setValueAtTime(baseFreq * 1.4, time);
+          filter.Q.setValueAtTime(3.2, time);
+
+          gain.gain.setValueAtTime(0.001, time);
+          gain.gain.linearRampToValueAtTime(1.15, time + 0.002);
+          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.068);
+
+          osc.connect(filter);
+          filter.connect(gain);
+          gain.connect(masterGain);
+          osc.start(time);
+          osc.stop(time + 0.075);
+        } else if (metroState.soundType === 'bell') {
+          // High-cut metallic cowbell / rim click (dual inharmonic square oscillators)
+          const f1 = isAccent ? 1245 : (isMainBeat ? 932 : 740);
+          const f2 = isAccent ? 1865 : (isMainBeat ? 1397 : 1108);
+          const filter = ctx.createBiquadFilter();
+          filter.type = 'bandpass';
+          filter.frequency.setValueAtTime(isAccent ? 2200 : 1650, time);
+          filter.Q.setValueAtTime(2.0, time);
+
+          const gain = ctx.createGain();
+          gain.gain.setValueAtTime(0.001, time);
+          gain.gain.linearRampToValueAtTime(0.75, time + 0.002);
+          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.085);
+
+          [f1, f2].forEach((freq) => {
+            const osc = ctx.createOscillator();
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(freq, time);
+            osc.connect(filter);
+            osc.start(time);
+            osc.stop(time + 0.095);
+          });
+          filter.connect(gain);
+          gain.connect(masterGain);
+        } else {
+          // Default: Crisp high-presence digital metronome (KORG/SEIKO style)
+          const osc = ctx.createOscillator();
+          const filter = ctx.createBiquadFilter();
+          const gain = ctx.createGain();
+          osc.type = 'square';
+          const freq = isAccent ? 2093 : (isMainBeat ? 1397 : 1046);
+          osc.frequency.setValueAtTime(freq, time);
+
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(isAccent ? 5600 : 4200, time);
+
+          gain.gain.setValueAtTime(0.001, time);
+          gain.gain.linearRampToValueAtTime(isAccent ? 0.68 : 0.52, time + 0.002);
+          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.062);
+
+          osc.connect(filter);
+          filter.connect(gain);
+          gain.connect(masterGain);
+          osc.start(time);
+          osc.stop(time + 0.07);
+        }
+      }
+
+      function metroScheduler() {
+        const ctx = getAudioContext();
+        const lookahead = 0.12;
+        while (metroState.nextNoteTime < ctx.currentTime + lookahead) {
+          const subdiv = metroState.subdiv;
+          const isMainBeat = (metroState.currentSubBeat % subdiv) === 0;
+          const mainBeatIndex = Math.floor(metroState.currentSubBeat / subdiv);
+          const displayCount = metroState.beatsPerBar === 0 ? 4 : metroState.beatsPerBar;
+          const beatInBar = mainBeatIndex % displayCount;
+          const isAccent = isMainBeat && metroState.beatsPerBar > 0 && beatInBar === 0;
+
+          scheduleClick(metroState.nextNoteTime, isMainBeat, isAccent);
+
+          if (isMainBeat) {
+            const delayMs = Math.max(0, (metroState.nextNoteTime - ctx.currentTime) * 1000);
+            const idxCopy = beatInBar;
+            const accCopy = isAccent;
+            setTimeout(() => {
+              if (metroState.running) flashBeatDot(idxCopy, accCopy);
+            }, delayMs);
+          }
+
+          const secPerSubBeat = (60.0 / metroState.bpm) / subdiv;
+          metroState.nextNoteTime += secPerSubBeat;
+          metroState.currentSubBeat++;
+        }
+      }
+
+      function toggleMetronome() {
+        const btn = document.getElementById('metroToggleBtn');
+        const pill = document.getElementById('headerMetroPill');
+        const tabDot = document.getElementById('tabDotMetro');
+
+        if (metroState.running) {
+          metroState.running = false;
+          clearInterval(metroState.timerId);
+          metroState.timerId = null;
+          document.querySelectorAll('#beatDotsContainer .beat-dot').forEach((d) => {
+            d.classList.remove('active-accent', 'active-normal');
+          });
+          btn.innerHTML = '<i data-lucide="play" class="w-4 h-4"></i><span>スタート</span>';
+          btn.classList.replace('bg-rose-600', 'bg-indigo-500');
+          btn.classList.replace('hover:bg-rose-500', 'hover:bg-indigo-400');
+          pill.classList.add('hidden');
+          pill.classList.remove('inline-flex');
+          document.getElementById('hudMetroPill').classList.add('hidden');
+          document.getElementById('hudMetroPill').classList.remove('inline-flex');
+          tabDot.classList.add('hidden');
+        } else {
+          const ctx = getAudioContext();
+          metroState.running = true;
+          metroState.currentSubBeat = 0;
+          metroState.nextNoteTime = ctx.currentTime + 0.04;
+          metroState.timerId = setInterval(metroScheduler, 25);
+
+          btn.innerHTML = '<i data-lucide="square" class="w-4 h-4"></i><span>ストップ</span>';
+          btn.classList.replace('bg-indigo-500', 'bg-rose-600');
+          btn.classList.replace('hover:bg-indigo-400', 'hover:bg-rose-500');
+          pill.classList.remove('hidden');
+          pill.classList.add('inline-flex');
+          document.getElementById('hudMetroPill').classList.remove('hidden');
+          document.getElementById('hudMetroPill').classList.add('inline-flex');
+          tabDot.classList.remove('hidden');
+          updateBpmUI();
+        }
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+      }
+
+      document.getElementById('metroToggleBtn').addEventListener('click', toggleMetronome);
+      document.getElementById('bpmSlider').addEventListener('input', (e) => {
+        metroState.bpm = Number(e.target.value);
+        updateBpmUI();
+      });
+      document.querySelectorAll('.bpm-step').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const delta = Number(btn.dataset.bpmDelta);
+          metroState.bpm = Math.max(30, Math.min(240, metroState.bpm + delta));
+          updateBpmUI();
+        });
+      });
+
+      document.getElementById('tapTempoBtn').addEventListener('click', () => {
+        const now = performance.now();
+        if (metroState.tapTimes.length > 0 && now - metroState.tapTimes[metroState.tapTimes.length - 1] > 2200) {
+          metroState.tapTimes = [];
+        }
+        metroState.tapTimes.push(now);
+        if (metroState.tapTimes.length > 5) metroState.tapTimes.shift();
+        if (metroState.tapTimes.length >= 2) {
+          let sum = 0;
+          for (let i = 1; i < metroState.tapTimes.length; i++) {
+            sum += metroState.tapTimes[i] - metroState.tapTimes[i - 1];
+          }
+          const avgMs = sum / (metroState.tapTimes.length - 1);
+          const bpm = Math.round(60000 / avgMs);
+          metroState.bpm = Math.max(30, Math.min(240, bpm));
+          updateBpmUI();
+        }
+      });
+
+      document.querySelectorAll('.sig-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          metroState.beatsPerBar = Number(btn.dataset.beats);
+          metroState.currentSubBeat = 0;
+          document.querySelectorAll('.sig-btn').forEach((b) => {
+            const act = b === btn;
+            b.classList.toggle('bg-indigo-600', act);
+            b.classList.toggle('text-white', act);
+            b.classList.toggle('font-bold', act);
+            b.classList.toggle('bg-white', !act);
+            b.classList.toggle('border', !act);
+            b.classList.toggle('border-slate-200', !act);
+            b.classList.toggle('text-slate-700', !act);
+          });
+          renderBeatDots();
+        });
+      });
+
+      document.querySelectorAll('.subdiv-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          metroState.subdiv = Number(btn.dataset.subdiv);
+          metroState.currentSubBeat = 0;
+          document.querySelectorAll('.subdiv-btn').forEach((b) => {
+            const act = b === btn;
+            b.classList.toggle('bg-indigo-600', act);
+            b.classList.toggle('text-white', act);
+            b.classList.toggle('font-bold', act);
+            b.classList.toggle('bg-white', !act);
+            b.classList.toggle('border', !act);
+            b.classList.toggle('border-slate-200', !act);
+            b.classList.toggle('text-slate-700', !act);
+          });
+        });
+      });
+
+      document.querySelectorAll('.metro-sound-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          metroState.soundType = btn.dataset.sound;
+          document.querySelectorAll('.metro-sound-btn').forEach((b) => {
+            const act = b === btn;
+            b.classList.toggle('bg-indigo-600', act);
+            b.classList.toggle('text-white', act);
+            b.classList.toggle('font-bold', act);
+            b.classList.toggle('bg-white', !act);
+            b.classList.toggle('border', !act);
+            b.classList.toggle('border-slate-200', !act);
+            b.classList.toggle('text-slate-700', !act);
+          });
+          // Preview one beat immediately when switching timbre
+          if (!metroState.running) {
+            scheduleClick(getAudioContext().currentTime + 0.01, true, true);
+          }
+        });
+      });
+
+      // ========================
+      // 5. SIMPLE RECORDER & PLAYBACK
+      // ========================
+      const recWaveCanvas = document.getElementById('recWaveCanvas');
+      const recWaveCtx = recWaveCanvas.getContext('2d');
+      const recState = {
+        recording: false,
+        mediaRecorder: null,
+        stream: null,
+        analyser: null,
+        rafId: null,
+        timerInterval: null,
+        startTime: 0,
+        chunks: [],
+        takes: [],
+        nextTakeId: 1,
+        playbackSpeed: 1.0
+      };
+
+      function drawIdleWave() {
+        const w = recWaveCanvas.width;
+        const h = recWaveCanvas.height;
+        recWaveCtx.clearRect(0, 0, w, h);
+        recWaveCtx.strokeStyle = '#334155';
+        recWaveCtx.lineWidth = 1.5;
+        recWaveCtx.beginPath();
+        recWaveCtx.moveTo(0, h / 2);
+        recWaveCtx.lineTo(w, h / 2);
+        recWaveCtx.stroke();
+      }
+
+      function drawRecWaveLoop() {
+        if (!recState.recording || !recState.analyser) return;
+        const buf = new Uint8Array(recState.analyser.fftSize);
+        recState.analyser.getByteTimeDomainData(buf);
+        const w = recWaveCanvas.width;
+        const h = recWaveCanvas.height;
+
+        recWaveCtx.clearRect(0, 0, w, h);
+        recWaveCtx.strokeStyle = '#fb7185';
+        recWaveCtx.lineWidth = 2;
+        recWaveCtx.beginPath();
+        const sliceW = w / buf.length;
+        let x = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = buf[i] / 128.0;
+          const y = (v * h) / 2;
+          if (i === 0) recWaveCtx.moveTo(x, y);
+          else recWaveCtx.lineTo(x, y);
+          x += sliceW;
+        }
+        recWaveCtx.stroke();
+        recState.rafId = requestAnimationFrame(drawRecWaveLoop);
+      }
+
+      function renderTakesList() {
+        const listEl = document.getElementById('takesList');
+        document.getElementById('takeCountLabel').textContent = recState.takes.length + '件';
+
+        if (recState.takes.length === 0) {
+          listEl.innerHTML =
+            '<div class="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-xs text-slate-500">' +
+            'まだ録音がありません。<br />「録音を開始」を押して自分の演奏を聴き返してみましょう。</div>';
+          return;
+        }
+
+        listEl.innerHTML = '';
+        recState.takes.forEach((take) => {
+          const card = document.createElement('div');
+          card.className = 'rounded-xl border border-slate-200 bg-white p-3 shadow-sm space-y-2';
+
+          const topRow = document.createElement('div');
+          topRow.className = 'flex items-center justify-between gap-2';
+
+          const titleInput = document.createElement('input');
+          titleInput.type = 'text';
+          titleInput.value = take.name;
+          titleInput.className = 'text-xs font-bold text-slate-800 bg-transparent border-b border-transparent focus:border-indigo-400 focus:outline-none min-w-0 flex-1';
+          titleInput.addEventListener('change', () => {
+            take.name = titleInput.value.trim() || take.name;
+          });
+
+          const meta = document.createElement('span');
+          meta.className = 'text-[11px] text-slate-400 font-mono shrink-0';
+          meta.textContent = take.durationText;
+
+          topRow.appendChild(titleInput);
+          topRow.appendChild(meta);
+
+          const audio = document.createElement('audio');
+          audio.controls = true;
+          audio.src = take.url;
+          audio.loop = take.loop;
+          audio.playbackRate = recState.playbackSpeed;
+          audio.className = 'w-full h-8';
+          take.audioEl = audio;
+
+          const actionsRow = document.createElement('div');
+          actionsRow.className = 'flex items-center justify-between pt-0.5';
+
+          const loopBtn = document.createElement('button');
+          loopBtn.type = 'button';
+          loopBtn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition ' +
+            (take.loop ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600 hover:bg-slate-200');
+          loopBtn.innerHTML = '<i data-lucide="repeat" class="w-3 h-3"></i><span>ループ' + (take.loop ? 'ON' : 'OFF') + '</span>';
+          loopBtn.addEventListener('click', () => {
+            take.loop = !take.loop;
+            audio.loop = take.loop;
+            renderTakesList();
+          });
+
+          const rightBtns = document.createElement('div');
+          rightBtns.className = 'flex items-center gap-1';
+
+          const dlBtn = document.createElement('a');
+          dlBtn.href = take.url;
+          dlBtn.download = take.name.replace(/[^\w\u3040-\u30ff\u4e00-\u9faf]+/g, '_') + '.webm';
+          dlBtn.className = 'p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-indigo-600 transition';
+          dlBtn.title = '音声をダウンロード';
+          dlBtn.innerHTML = '<i data-lucide="download" class="w-3.5 h-3.5"></i>';
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'p-1.5 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600 transition';
+          delBtn.title = 'この録音を削除';
+          delBtn.innerHTML = '<i data-lucide="trash-2" class="w-3.5 h-3.5"></i>';
+          delBtn.addEventListener('click', () => {
+            URL.revokeObjectURL(take.url);
+            recState.takes = recState.takes.filter((t) => t.id !== take.id);
+            renderTakesList();
+          });
+
+          rightBtns.appendChild(dlBtn);
+          rightBtns.appendChild(delBtn);
+          actionsRow.appendChild(loopBtn);
+          actionsRow.appendChild(rightBtns);
+
+          card.appendChild(topRow);
+          card.appendChild(audio);
+          card.appendChild(actionsRow);
+          listEl.appendChild(card);
+        });
+
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+      }
+
+      document.querySelectorAll('.speed-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          recState.playbackSpeed = Number(btn.dataset.speed);
+          document.querySelectorAll('.speed-btn').forEach((b) => {
+            const act = b === btn;
+            b.classList.toggle('bg-indigo-600', act);
+            b.classList.toggle('text-white', act);
+            b.classList.toggle('font-bold', act);
+            b.classList.toggle('bg-white', !act);
+            b.classList.toggle('border', !act);
+            b.classList.toggle('border-slate-200', !act);
+            b.classList.toggle('text-slate-600', !act);
+          });
+          recState.takes.forEach((t) => {
+            if (t.audioEl) t.audioEl.playbackRate = recState.playbackSpeed;
+          });
+        });
+      });
+
+      async function toggleRecording() {
+        const btn = document.getElementById('recToggleBtn');
+        const label = document.getElementById('recBtnLabel');
+        const dot = document.getElementById('recBtnDot');
+        const badge = document.getElementById('recStateBadge');
+        const errEl = document.getElementById('recErrorMsg');
+        const pill = document.getElementById('headerRecPill');
+        const tabDot = document.getElementById('tabDotRec');
+        errEl.classList.add('hidden');
+
+        if (recState.recording) {
+          recState.recording = false;
+          if (recState.mediaRecorder && recState.mediaRecorder.state !== 'inactive') {
+            recState.mediaRecorder.stop();
+          }
+          clearInterval(recState.timerInterval);
+          if (recState.rafId) cancelAnimationFrame(recState.rafId);
+          if (recState.stream) recState.stream.getTracks().forEach((t) => t.stop());
+          drawIdleWave();
+
+          label.textContent = '録音を開始';
+          dot.className = 'w-3 h-3 rounded-full bg-white';
+          btn.classList.replace('bg-slate-700', 'bg-rose-600');
+          btn.classList.replace('hover:bg-slate-600', 'hover:bg-rose-500');
+          badge.textContent = '待機中';
+          badge.className = 'px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-medium';
+          pill.classList.add('hidden');
+          pill.classList.remove('inline-flex');
+          document.getElementById('hudRecPill').classList.add('hidden');
+          document.getElementById('hudRecPill').classList.remove('inline-flex');
+          tabDot.classList.add('hidden');
+          return;
+        }
+
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+            throw new Error('お使いのブラウザ環境では録音機能（MediaRecorder / マイク）が利用できません。');
+          }
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          recState.stream = stream;
+          recState.chunks = [];
+
+          const ctx = getAudioContext();
+          const src = ctx.createMediaStreamSource(stream);
+          recState.analyser = ctx.createAnalyser();
+          recState.analyser.fftSize = 512;
+          src.connect(recState.analyser);
+
+          const recorder = new MediaRecorder(stream);
+          recState.mediaRecorder = recorder;
+          recState.startTime = Date.now();
+
+          recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) recState.chunks.push(ev.data);
+          };
+
+          recorder.onstop = () => {
+            const elapsedSec = Math.max(1, Math.round((Date.now() - recState.startTime) / 1000));
+            const blob = new Blob(recState.chunks, { type: recorder.mimeType || 'audio/webm' });
+            const url = URL.createObjectURL(blob);
+            const now = new Date();
+            const hhmm = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+            recState.takes.unshift({
+              id: recState.nextTakeId++,
+              name: 'テイク ' + (recState.takes.length + 1) + ' (' + hhmm + ')',
+              durationText: formatTime(elapsedSec),
+              url,
+              loop: false,
+              audioEl: null
+            });
+            document.getElementById('recTimer').textContent = '00:00';
+            renderTakesList();
+            showToast('録音を保存しました');
+          };
+
+          recorder.start();
+          recState.recording = true;
+          document.getElementById('recTimer').textContent = '00:00';
+          recState.timerInterval = setInterval(() => {
+            const sec = (Date.now() - recState.startTime) / 1000;
+            const txt = formatTime(sec);
+            document.getElementById('recTimer').textContent = txt;
+            document.getElementById('headerRecText').textContent = '録音 ' + txt;
+            document.getElementById('hudRecText').textContent = '録音 ' + txt;
+          }, 250);
+
+          label.textContent = '録音を停止して保存';
+          dot.className = 'w-3 h-3 rounded-sm bg-rose-400 rec-pulse';
+          btn.classList.replace('bg-rose-600', 'bg-slate-700');
+          btn.classList.replace('hover:bg-rose-500', 'hover:bg-slate-600');
+          badge.textContent = '録音中';
+          badge.className = 'px-2 py-0.5 rounded-full bg-rose-500/25 text-rose-300 font-bold';
+          pill.classList.remove('hidden');
+          pill.classList.add('inline-flex');
+          document.getElementById('hudRecPill').classList.remove('hidden');
+          document.getElementById('hudRecPill').classList.add('inline-flex');
+          tabDot.classList.remove('hidden');
+
+          drawRecWaveLoop();
+        } catch (err) {
+          errEl.textContent = err && err.message ? err.message : 'マイクへのアクセスが許可されませんでした。';
+          errEl.classList.remove('hidden');
+        }
+      }
+
+      document.getElementById('recToggleBtn').addEventListener('click', toggleRecording);
+
+      // ========================
+      // INITIALIZATION
+      // ========================
+      function init() {
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+        scoreState.pages = loadAnnotationsFromStorage(scoreState.docId);
+        renderBeatDots();
+        updateBpmUI();
+        updateA4UI();
+        drawIdleWave();
+        renderCurrentView();
+      }
+
+      window.addEventListener('load', init);
+    })();
+  </script>
+</body>
+</html>
