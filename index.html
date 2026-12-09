@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>オーケストラ練習スタジオ — 楽譜書き込み・チューナー・メトロノーム・録音</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -25,10 +25,25 @@
       margin: 0;
       padding: 0;
       height: 100%;
+      height: 100dvh;
+      width: 100%;
       font-family: 'Inter', 'Noto Sans JP', -apple-system, BlinkMacSystemFont, sans-serif;
       background-color: var(--bg-canvas);
       color: #0f172a;
       overflow: hidden;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+      overscroll-behavior: none;
+    }
+
+    input, textarea {
+      -webkit-user-select: text;
+      user-select: text;
+    }
+
+    .safe-bottom-bar {
+      padding-bottom: max(0.25rem, env(safe-area-inset-bottom));
     }
 
     /* Custom slim scrollbars */
@@ -112,7 +127,7 @@
     }
   </style>
 </head>
-<body class="h-screen w-screen overflow-hidden select-none relative bg-[#e9edf4]">
+<body class="h-full w-full overflow-hidden select-none relative bg-[#e9edf4]">
 
   <!-- COMPACT FLOATING CORNER HUD (Shown when overlay bars are hidden so score gets 100% of screen) -->
   <div id="compactHud" class="fixed top-2 right-2.5 z-30 flex items-center gap-1.5 transition-opacity duration-200">
@@ -138,10 +153,10 @@
     </button>
   </div>
 
-  <!-- COMPACT FLOATING PAGE BADGE (Bottom-right corner when bars hidden) -->
-  <div id="compactPageBadge" class="fixed bottom-2 right-2.5 z-20 px-2.5 py-1 rounded-full bg-slate-900/65 text-white text-[11px] font-semibold backdrop-blur pointer-events-none shadow-sm transition-opacity duration-200">
+  <!-- COMPACT FLOATING PAGE BADGE (Bottom-right corner when bars hidden; tap to jump) -->
+  <button id="compactPageBadge" type="button" title="タップしてページ移動" class="fixed bottom-2 right-2.5 z-20 px-2.5 py-1 rounded-full bg-slate-900/70 hover:bg-slate-900/90 text-white text-[11px] font-semibold backdrop-blur shadow-sm transition-opacity duration-200 cursor-pointer">
     1–2 / 4
-  </div>
+  </button>
 
   <!-- FLOATING TOP OVERLAY (Header + Annotation Toolbar — slides over score without shrinking it) -->
   <div id="topOverlayBars" class="fixed top-0 left-0 right-0 z-30 transform -translate-y-full transition-transform duration-200 shadow-lg">
@@ -332,29 +347,65 @@
 
   </main>
 
+  <!-- PAGE JUMP POPOVER (Floating above bottom bar) -->
+  <div id="pageJumpPopover" class="hidden fixed bottom-12 left-3 z-40 w-64 bg-white/98 backdrop-blur-md rounded-xl shadow-2xl border border-slate-200 p-3 space-y-2.5">
+    <div class="flex items-center justify-between">
+      <span class="text-xs font-bold text-slate-800">ページ指定ジャンプ</span>
+      <button id="closeJumpPopBtn" type="button" class="p-0.5 rounded text-slate-400 hover:text-slate-700">
+        <i data-lucide="x" class="w-3.5 h-3.5"></i>
+      </button>
+    </div>
+    <div class="flex items-center gap-1.5">
+      <input id="pageJumpInput" type="number" min="1" max="4" value="1" class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-center text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400" />
+      <span id="pageJumpMaxLabel" class="text-xs text-slate-500 shrink-0">/ 4 ページ</span>
+      <button id="pageJumpGoBtn" type="button" class="ml-auto px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition">移動</button>
+    </div>
+    <div class="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-100">
+      <button id="jumpPopFirstBtn" type="button" class="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold transition">最初のページ (1)</button>
+      <button id="jumpPopLastBtn" type="button" class="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold transition">最後のページ</button>
+    </div>
+  </div>
+
   <!-- FLOATING BOTTOM OVERLAY: PAGE, SPREAD MODE & ZOOM BAR -->
-  <div id="bottomOverlayBar" class="fixed bottom-0 left-0 right-0 h-10 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2.5 sm:px-3 flex items-center justify-between gap-2 z-30 shadow-[0_-4px_12px_rgba(15,23,42,0.08)] transform translate-y-full transition-transform duration-200">
-        <!-- Page Navigation -->
+  <div id="bottomOverlayBar" class="safe-bottom-bar fixed bottom-0 left-0 right-0 min-h-[42px] bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 sm:px-3 py-1 flex flex-wrap items-center justify-between gap-1.5 z-30 shadow-[0_-4px_12px_rgba(15,23,42,0.08)] transform translate-y-full transition-transform duration-200">
+        <!-- Page Navigation & Jump Controls -->
         <div class="flex items-center gap-1">
+          <button id="firstPageBtn" type="button" class="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-35 text-slate-700 transition" title="最初のページへジャンプ">
+            <i data-lucide="chevrons-left" class="w-4 h-4"></i>
+          </button>
           <button id="prevPageBtn" type="button" class="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-35 text-slate-700 transition" title="前のページ">
             <i data-lucide="chevron-left" class="w-4 h-4"></i>
           </button>
-          <span id="pageIndicator" class="text-xs font-semibold text-slate-700 min-w-[68px] text-center">1–2 / 4</span>
+          <button id="pageJumpTriggerBtn" type="button" title="クリックしてページ指定ジャンプ" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-xs font-semibold text-slate-700 transition min-w-[74px] justify-center">
+            <span id="pageIndicator">1–2 / 4</span>
+          </button>
           <button id="nextPageBtn" type="button" class="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-35 text-slate-700 transition" title="次のページ">
             <i data-lucide="chevron-right" class="w-4 h-4"></i>
           </button>
+          <button id="lastPageBtn" type="button" class="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-35 text-slate-700 transition" title="最後のページへジャンプ">
+            <i data-lucide="chevrons-right" class="w-4 h-4"></i>
+          </button>
         </div>
 
-        <!-- Landscape 1-Page / 2-Page Spread Toggle (shown in landscape orientation) -->
-        <div id="spreadToggleGroup" class="hidden items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200/80">
-          <button data-spread="1" type="button" title="1枚表示" class="spread-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-600 transition">
-            <i data-lucide="file" class="w-3 h-3"></i>
-            <span>1枚</span>
-          </button>
-          <button data-spread="2" type="button" title="2枚見開き表示" class="spread-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-white text-indigo-700 shadow-sm transition">
-            <i data-lucide="book-open" class="w-3 h-3"></i>
-            <span>2枚見開き</span>
-          </button>
+        <!-- Landscape 1-Page / 2-Page Spread & Turn-Step Controls -->
+        <div class="flex items-center gap-1.5">
+          <div id="spreadToggleGroup" class="hidden items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200/80">
+            <button data-spread="1" type="button" title="1枚表示" class="spread-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-600 transition">
+              <i data-lucide="file" class="w-3 h-3"></i>
+              <span>1枚</span>
+            </button>
+            <button data-spread="2" type="button" title="2枚見開き表示" class="spread-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-white text-indigo-700 shadow-sm transition">
+              <i data-lucide="book-open" class="w-3 h-3"></i>
+              <span>2枚見開き</span>
+            </button>
+          </div>
+
+          <!-- Turn Step Setting (shown when 2-page spread is active) -->
+          <div id="turnStepGroup" class="hidden items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200/80" title="見開き時のページめくり単位">
+            <span class="text-[10px] font-semibold text-slate-500 px-1.5 hidden md:inline">めくり:</span>
+            <button data-step="1" type="button" class="step-btn px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-600 transition">1Pずつ</button>
+            <button data-step="2" type="button" class="step-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-white text-indigo-700 shadow-sm transition">見開きごと</button>
+          </div>
         </div>
 
         <!-- Zoom Controls -->
@@ -653,16 +704,82 @@
       }
 
       let sharedAudioCtx = null;
-      function getAudioContext() {
-        if (!sharedAudioCtx) {
+      let audioUnlocked = false;
+
+      function setIosAudioSession(mode) {
+        try {
+          if (navigator.audioSession && navigator.audioSession.type !== mode) {
+            navigator.audioSession.type = mode;
+          }
+        } catch (e) {}
+      }
+
+      function unlockAudioSync(ctx) {
+        try {
+          // Play a 1-sample silent buffer synchronously inside user gesture (required by iOS/iPadOS Safari)
+          const buf = ctx.createBuffer(1, 1, 22050);
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          src.connect(ctx.destination);
+          src.start(0);
+          audioUnlocked = true;
+        } catch (e) {}
+      }
+
+      function getAudioContext(preferMicSession) {
+        setIosAudioSession(preferMicSession ? 'play-and-record' : 'playback');
+        if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
           const AC = window.AudioContext || window.webkitAudioContext;
           sharedAudioCtx = new AC();
+          audioUnlocked = false;
         }
-        if (sharedAudioCtx.state === 'suspended') {
-          sharedAudioCtx.resume();
+        if (!audioUnlocked) {
+          unlockAudioSync(sharedAudioCtx);
+        }
+        // Handle both 'suspended' and iOS-specific 'interrupted' states
+        if (sharedAudioCtx.state !== 'running') {
+          try {
+            sharedAudioCtx.resume();
+          } catch (e) {}
         }
         return sharedAudioCtx;
       }
+
+      async function ensureAudioRunning(preferMicSession) {
+        const ctx = getAudioContext(preferMicSession);
+        if (ctx.state !== 'running') {
+          try {
+            await ctx.resume();
+          } catch (e) {}
+        }
+        if (ctx.state !== 'running') {
+          // Last-resort recovery if iOS stuck the AudioContext in an interrupted state
+          try {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            sharedAudioCtx = new AC();
+            unlockAudioSync(sharedAudioCtx);
+            await sharedAudioCtx.resume();
+            return sharedAudioCtx;
+          } catch (e) {}
+        }
+        return ctx;
+      }
+
+      // Unlock Web Audio on the very first touch/pointer gesture on iPad/iOS
+      function onFirstUserGesture() {
+        if (!sharedAudioCtx || !audioUnlocked || sharedAudioCtx.state !== 'running') {
+          getAudioContext(false);
+        }
+      }
+      window.addEventListener('touchstart', onFirstUserGesture, { passive: true });
+      window.addEventListener('pointerdown', onFirstUserGesture, { passive: true });
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && sharedAudioCtx && sharedAudioCtx.state !== 'running') {
+          try {
+            sharedAudioCtx.resume();
+          } catch (e) {}
+        }
+      });
 
       function formatTime(sec) {
         const s = Math.max(0, Math.floor(sec));
@@ -696,6 +813,7 @@
       const scoreViewport = document.getElementById('scoreViewport');
       const spreadWrapper = document.getElementById('spreadWrapper');
       const spreadToggleGroup = document.getElementById('spreadToggleGroup');
+      const turnStepGroup = document.getElementById('turnStepGroup');
       const docNameLabel = document.getElementById('docNameLabel');
       const pageIndicator = document.getElementById('pageIndicator');
       const zoomLabel = document.getElementById('zoomLabel');
@@ -711,6 +829,7 @@
         scale: 1.0,
         fitMode: 'auto', // 'auto' | 'manual'
         landscapeSpread: 2, // 2 (default in landscape) or 1
+        spreadTurnStep: 2,  // 2 (見開きごと) or 1 (1ページずつ)
         baseWidth: 794,     // A4 portrait ratio (1 : 1.414)
         baseHeight: 1123,
         // Per-page vector annotations
@@ -775,8 +894,22 @@
         spreadToggleGroup.classList.toggle('hidden', !showToggle);
         spreadToggleGroup.classList.toggle('flex', showToggle);
 
+        const showTurnStep = showToggle && scoreState.landscapeSpread === 2;
+        turnStepGroup.classList.toggle('hidden', !showTurnStep);
+        turnStepGroup.classList.toggle('flex', showTurnStep);
+
         document.querySelectorAll('.spread-btn').forEach((btn) => {
           const act = Number(btn.dataset.spread) === scoreState.landscapeSpread;
+          btn.classList.toggle('bg-white', act);
+          btn.classList.toggle('text-indigo-700', act);
+          btn.classList.toggle('font-bold', act);
+          btn.classList.toggle('shadow-sm', act);
+          btn.classList.toggle('text-slate-600', !act);
+          btn.classList.toggle('font-medium', !act);
+        });
+
+        document.querySelectorAll('.step-btn').forEach((btn) => {
+          const act = Number(btn.dataset.step) === scoreState.spreadTurnStep;
           btn.classList.toggle('bg-white', act);
           btn.classList.toggle('text-indigo-700', act);
           btn.classList.toggle('font-bold', act);
@@ -954,24 +1087,131 @@
         ctx.restore();
       }
 
-      async function renderSlot(slot, pageNum, dpr) {
+      // High-speed PDF page bitmap cache (LRU) + background prefetcher for instant page turns
+      const pdfRenderCache = new Map(); // key: "docId|pageNum|scaleKey" -> { canvas, cssW, cssH }
+      const pdfPendingRenders = new Map(); // deduplicate concurrent renders of same page
+      const IS_TOUCH_DEVICE = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+      const MAX_CACHE_PAGES = IS_TOUCH_DEVICE ? 8 : 14;
+
+      function releaseCanvasMemory(c) {
+        if (c) {
+          c.width = 0;
+          c.height = 0;
+        }
+      }
+
+      function clearPdfRenderCache() {
+        pdfRenderCache.forEach((entry) => releaseCanvasMemory(entry.canvas));
+        pdfRenderCache.clear();
+        pdfPendingRenders.clear();
+      }
+
+      function getPdfCacheKey(pageNum, scale, dpr) {
+        const effScale = Math.round(scale * dpr * 100) / 100;
+        return scoreState.docId + '|' + pageNum + '|' + effScale;
+      }
+
+      function putPdfCache(key, entry) {
+        if (pdfRenderCache.has(key)) pdfRenderCache.delete(key);
+        pdfRenderCache.set(key, entry);
+        if (pdfRenderCache.size > MAX_CACHE_PAGES) {
+          const oldestKey = pdfRenderCache.keys().next().value;
+          const evicted = pdfRenderCache.get(oldestKey);
+          if (evicted) releaseCanvasMemory(evicted.canvas);
+          pdfRenderCache.delete(oldestKey);
+        }
+      }
+
+      async function renderPdfPageToBitmap(pageNum, scale, dpr) {
+        const key = getPdfCacheKey(pageNum, scale, dpr);
+        if (pdfRenderCache.has(key)) {
+          const hit = pdfRenderCache.get(key);
+          // Refresh LRU order
+          pdfRenderCache.delete(key);
+          pdfRenderCache.set(key, hit);
+          return hit;
+        }
+        if (pdfPendingRenders.has(key)) {
+          return pdfPendingRenders.get(key);
+        }
+
+        const promise = (async () => {
+          const page = await scoreState.pdfDoc.getPage(pageNum);
+          const unscaled = page.getViewport({ scale: 1 });
+          const cssW = Math.round(unscaled.width * scale);
+          const cssH = Math.round(unscaled.height * scale);
+          const off = document.createElement('canvas');
+          off.width = Math.round(cssW * dpr);
+          off.height = Math.round(cssH * dpr);
+          const octx = off.getContext('2d', { alpha: false });
+          octx.fillStyle = '#ffffff';
+          octx.fillRect(0, 0, off.width, off.height);
+
+          const viewport = page.getViewport({ scale: scale * dpr });
+          await page.render({ canvasContext: octx, viewport }).promise;
+          const entry = { canvas: off, cssW, cssH };
+          putPdfCache(key, entry);
+          return entry;
+        })();
+
+        pdfPendingRenders.set(key, promise);
+        try {
+          return await promise;
+        } finally {
+          pdfPendingRenders.delete(key);
+        }
+      }
+
+      let prefetchTimer = null;
+      function schedulePrefetchAdjacentPages(scale, dpr, tokenSnapshot) {
+        if (scoreState.mode !== 'pdf' || !scoreState.pdfDoc) return;
+        clearTimeout(prefetchTimer);
+        prefetchTimer = setTimeout(async () => {
+          if (tokenSnapshot !== renderToken) return;
+          const visible = getVisiblePages();
+          const lastVisible = visible[visible.length - 1];
+          const firstVisible = visible[0];
+          // Prioritize next pages first, then previous pages
+          const candidates = [
+            lastVisible + 1,
+            lastVisible + 2,
+            firstVisible - 1,
+            firstVisible - 2,
+            lastVisible + 3,
+            lastVisible + 4
+          ].filter((p) => p >= 1 && p <= scoreState.totalPages && !visible.includes(p));
+
+          for (const p of candidates) {
+            if (tokenSnapshot !== renderToken) return;
+            const key = getPdfCacheKey(p, scale, dpr);
+            if (!pdfRenderCache.has(key)) {
+              try {
+                await renderPdfPageToBitmap(p, scale, dpr);
+              } catch (e) {
+                return;
+              }
+            }
+          }
+        }, 35);
+      }
+
+      async function renderSlot(slot, pageNum, dpr, myToken) {
         slot.pageNum = pageNum;
         let cssW = Math.round(scoreState.baseWidth * scoreState.scale);
         let cssH = Math.round(scoreState.baseHeight * scoreState.scale);
 
         if (scoreState.mode === 'pdf' && scoreState.pdfDoc) {
-          const page = await scoreState.pdfDoc.getPage(pageNum);
-          const unscaled = page.getViewport({ scale: 1 });
-          cssW = Math.round(unscaled.width * scoreState.scale);
-          cssH = Math.round(unscaled.height * scoreState.scale);
+          const entry = await renderPdfPageToBitmap(pageNum, scoreState.scale, dpr);
+          if (myToken !== renderToken) return;
+          cssW = entry.cssW;
+          cssH = entry.cssH;
 
-          slot.pdfCanvas.width = Math.round(cssW * dpr);
-          slot.pdfCanvas.height = Math.round(cssH * dpr);
+          slot.pdfCanvas.width = entry.canvas.width;
+          slot.pdfCanvas.height = entry.canvas.height;
           slot.pdfCanvas.style.width = cssW + 'px';
           slot.pdfCanvas.style.height = cssH + 'px';
-
-          const viewport = page.getViewport({ scale: scoreState.scale * dpr });
-          await page.render({ canvasContext: slot.pdfCtx, viewport }).promise;
+          slot.pdfCtx.setTransform(1, 0, 0, 1, 0, 0);
+          slot.pdfCtx.drawImage(entry.canvas, 0, 0);
         } else if (scoreState.mode === 'image' && scoreState.imgElement) {
           cssW = Math.round(scoreState.baseWidth * scoreState.scale);
           cssH = Math.round(scoreState.baseHeight * scoreState.scale);
@@ -1034,25 +1274,31 @@
         }
 
         const visiblePages = getVisiblePages();
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
 
-        // Slot 1 always visible
+        // Update page indicator immediately for snappy UI feel
+        updatePageControls();
+
+        // Render visible page(s) in parallel
         pageSlots[0].container.classList.remove('hidden');
-        await renderSlot(pageSlots[0], visiblePages[0], dpr);
-        if (myToken !== renderToken) return;
+        const tasks = [renderSlot(pageSlots[0], visiblePages[0], dpr, myToken)];
 
-        // Slot 2 visible only in 2-page spread when next page exists
         if (visiblePages.length === 2) {
           pageSlots[1].container.classList.remove('hidden');
-          await renderSlot(pageSlots[1], visiblePages[1], dpr);
-          if (myToken !== renderToken) return;
+          tasks.push(renderSlot(pageSlots[1], visiblePages[1], dpr, myToken));
         } else {
           pageSlots[1].container.classList.add('hidden');
           pageSlots[1].pageNum = null;
         }
 
+        await Promise.all(tasks);
+        if (myToken !== renderToken) return;
+
         redrawAllAnnotations();
         updatePageControls();
+
+        // Pre-render adjacent pages in background so next page turns are instant
+        schedulePrefetchAdjacentPages(scoreState.scale, dpr, myToken);
       }
 
       function drawItemOnContext(ctx, item, w, h) {
@@ -1138,8 +1384,16 @@
           : (visible[0] + ' / ' + scoreState.totalPages);
         pageIndicator.textContent = pageTxt;
         document.getElementById('compactPageBadge').textContent = pageTxt;
-        document.getElementById('prevPageBtn').disabled = scoreState.currentPage <= 1;
-        document.getElementById('nextPageBtn').disabled = visible[visible.length - 1] >= scoreState.totalPages;
+        const atFirst = scoreState.currentPage <= 1;
+        const atLast = visible[visible.length - 1] >= scoreState.totalPages;
+        document.getElementById('firstPageBtn').disabled = atFirst;
+        document.getElementById('prevPageBtn').disabled = atFirst;
+        document.getElementById('nextPageBtn').disabled = atLast;
+        document.getElementById('lastPageBtn').disabled = atLast;
+        const jumpInp = document.getElementById('pageJumpInput');
+        jumpInp.max = String(scoreState.totalPages);
+        document.getElementById('pageJumpMaxLabel').textContent = '/ ' + scoreState.totalPages + ' ページ';
+        document.getElementById('jumpPopLastBtn').textContent = '最後のページ (' + scoreState.totalPages + ')';
         zoomLabel.textContent = Math.round(scoreState.scale * 100) + '%';
         docNameLabel.textContent = scoreState.docTitle;
       }
@@ -1200,7 +1454,7 @@
         canvas.addEventListener('pointerdown', (e) => {
           if (scoreState.tool === 'pan' || !slot.pageNum) return;
           e.preventDefault();
-          canvas.setPointerCapture(e.pointerId);
+          try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
           scoreState.activeSlotIdx = slotIdx;
           const pos = getNormPos(canvas, e);
 
@@ -1541,17 +1795,65 @@
         });
       });
 
-      // Page Navigation & Touch/Swipe Page Turning
+      // Turn-Step Toggle (1ページずつ vs 見開きごと)
+      document.querySelectorAll('.step-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          scoreState.spreadTurnStep = Number(btn.dataset.step);
+          try {
+            localStorage.setItem('orch_spread_turn_step', String(scoreState.spreadTurnStep));
+          } catch (e) {}
+          updateSpreadToggleUI();
+          showToast(scoreState.spreadTurnStep === 1 ? '見開き時：1ページずつめくります' : '見開き時：2ページ（見開きごと）めくります');
+        });
+      });
+
+      function getTurnStep() {
+        const effCount = getEffectivePageCount();
+        if (effCount === 1) return 1;
+        return scoreState.spreadTurnStep;
+      }
+
+      // Page Navigation, Jump & Touch/Swipe Page Turning
       function showTurnFlash(side) {
         const el = document.getElementById(side === 'left' ? 'turnFlashLeft' : 'turnFlashRight');
         el.classList.remove('hidden', 'turn-flash');
-        void el.offsetWidth; // restart animation
+        void el.offsetWidth;
         el.classList.add('turn-flash');
         setTimeout(() => el.classList.add('hidden'), 290);
       }
 
+      function jumpToPage(targetPage) {
+        const clamped = Math.max(1, Math.min(scoreState.totalPages, Math.floor(targetPage)));
+        const effCount = getEffectivePageCount();
+        // If jumping to the very last page in 2-page spread with >=2 pages, show [last-1, last] spread cleanly
+        if (effCount === 2 && clamped === scoreState.totalPages && scoreState.totalPages >= 2) {
+          scoreState.currentPage = scoreState.totalPages - 1;
+        } else {
+          scoreState.currentPage = clamped;
+        }
+        renderCurrentView();
+      }
+
+      function goToFirstPage() {
+        if (scoreState.currentPage !== 1) {
+          scoreState.currentPage = 1;
+          renderCurrentView();
+        }
+      }
+
+      function goToLastPage() {
+        const effCount = getEffectivePageCount();
+        const target = (effCount === 2 && scoreState.totalPages >= 2)
+          ? (scoreState.totalPages - 1)
+          : scoreState.totalPages;
+        if (scoreState.currentPage !== target) {
+          scoreState.currentPage = target;
+          renderCurrentView();
+        }
+      }
+
       function goToPrevPage(withFlash) {
-        const step = getEffectivePageCount();
+        const step = getTurnStep();
         if (scoreState.currentPage > 1) {
           scoreState.currentPage = Math.max(1, scoreState.currentPage - step);
           renderCurrentView();
@@ -1560,17 +1862,76 @@
       }
 
       function goToNextPage(withFlash) {
-        const step = getEffectivePageCount();
-        const next = scoreState.currentPage + step;
-        if (next <= scoreState.totalPages) {
+        const effCount = getEffectivePageCount();
+        const step = getTurnStep();
+        const maxStart = (effCount === 2 && scoreState.totalPages >= 2 && step === 1)
+          ? (scoreState.totalPages - 1)
+          : scoreState.totalPages;
+        const visible = getVisiblePages();
+        if (visible[visible.length - 1] >= scoreState.totalPages) return;
+        const next = Math.min(maxStart, scoreState.currentPage + step);
+        if (next !== scoreState.currentPage && next <= scoreState.totalPages) {
           scoreState.currentPage = next;
           renderCurrentView();
           if (withFlash) showTurnFlash('right');
         }
       }
 
+      document.getElementById('firstPageBtn').addEventListener('click', goToFirstPage);
       document.getElementById('prevPageBtn').addEventListener('click', () => goToPrevPage(false));
       document.getElementById('nextPageBtn').addEventListener('click', () => goToNextPage(false));
+      document.getElementById('lastPageBtn').addEventListener('click', goToLastPage);
+
+      // Page Jump Popover Controls
+      const pageJumpPopover = document.getElementById('pageJumpPopover');
+      const pageJumpInput = document.getElementById('pageJumpInput');
+
+      function openJumpPopover() {
+        pageJumpInput.value = String(scoreState.currentPage);
+        pageJumpInput.max = String(scoreState.totalPages);
+        pageJumpPopover.classList.remove('hidden');
+        pageJumpInput.focus();
+        pageJumpInput.select();
+      }
+      function closeJumpPopover() {
+        pageJumpPopover.classList.add('hidden');
+      }
+
+      document.getElementById('pageJumpTriggerBtn').addEventListener('click', () => {
+        if (pageJumpPopover.classList.contains('hidden')) openJumpPopover();
+        else closeJumpPopover();
+      });
+      document.getElementById('compactPageBadge').addEventListener('click', () => {
+        setOverlayBarsVisible(true);
+        openJumpPopover();
+      });
+      document.getElementById('closeJumpPopBtn').addEventListener('click', closeJumpPopover);
+      document.getElementById('pageJumpGoBtn').addEventListener('click', () => {
+        const val = parseInt(pageJumpInput.value, 10);
+        if (!isNaN(val)) {
+          jumpToPage(val);
+          closeJumpPopover();
+        }
+      });
+      pageJumpInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          const val = parseInt(pageJumpInput.value, 10);
+          if (!isNaN(val)) {
+            jumpToPage(val);
+            closeJumpPopover();
+          }
+        } else if (e.key === 'Escape') {
+          closeJumpPopover();
+        }
+      });
+      document.getElementById('jumpPopFirstBtn').addEventListener('click', () => {
+        goToFirstPage();
+        closeJumpPopover();
+      });
+      document.getElementById('jumpPopLastBtn').addEventListener('click', () => {
+        goToLastPage();
+        closeJumpPopover();
+      });
 
       // Touch / Tap & Swipe on sheet music to turn pages in 譜めくり (pan) mode
       let touchNavStart = null;
@@ -1644,6 +2005,7 @@
           if (nowLandscape !== lastLandscape) {
             lastLandscape = nowLandscape;
             scoreState.fitMode = 'auto';
+            clearPdfRenderCache();
           }
           renderCurrentView();
         }, 120);
@@ -1665,7 +2027,14 @@
           }
           try {
             showToast('PDFを読み込み中...');
-            const buf = await file.arrayBuffer();
+            const buf = file.arrayBuffer
+              ? await file.arrayBuffer()
+              : await new Promise((res, rej) => {
+                  const fr = new FileReader();
+                  fr.onload = () => res(fr.result);
+                  fr.onerror = rej;
+                  fr.readAsArrayBuffer(file);
+                });
             const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
             scoreState.mode = 'pdf';
             scoreState.pdfDoc = pdf;
@@ -1785,6 +2154,7 @@
 
       function setOverlayBarsVisible(show) {
         barsVisible = show;
+        if (!show) closeJumpPopover();
         topOverlayBars.classList.toggle('-translate-y-full', !show);
         bottomOverlayBar.classList.toggle('translate-y-full', !show);
         compactHud.classList.toggle('opacity-0', show);
@@ -2049,6 +2419,7 @@
           if (tunerState.rafId) cancelAnimationFrame(tunerState.rafId);
           if (tunerState.stream) tunerState.stream.getTracks().forEach((t) => t.stop());
           tunerState.stream = null;
+          if (!recState.recording) setIosAudioSession('playback');
           tunerState.smoothFreq = null;
           btn.innerHTML = '<i data-lucide="mic" class="w-4 h-4"></i><span>チューナーを開始</span>';
           btn.classList.replace('bg-rose-600', 'bg-indigo-500');
@@ -2064,7 +2435,7 @@
           if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             throw new Error('お使いのブラウザ環境ではマイク機能が利用できません。下の「基準音を鳴らす」で耳チューニングをご利用ください。');
           }
-          const ctx = getAudioContext();
+          const ctx = await ensureAudioRunning(true);
           const stream = await navigator.mediaDevices.getUserMedia({
             audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
           });
@@ -2115,7 +2486,8 @@
           return;
         }
         stopRefTone();
-        const ctx = getAudioContext();
+        const ctx = getAudioContext(false);
+        if (ctx.state !== 'running') ctx.resume();
         const freq = tunerState.a4 * Math.pow(2, (midi - 69) / 12);
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -2303,7 +2675,12 @@
       }
 
       function metroScheduler() {
-        const ctx = getAudioContext();
+        const ctx = getAudioContext(tunerState.running || recState.recording);
+        if (ctx.state !== 'running') return;
+        // Prevent burst catch-up if tab was backgrounded or resumed from iOS interruption
+        if (metroState.nextNoteTime < ctx.currentTime - 0.15) {
+          metroState.nextNoteTime = ctx.currentTime + 0.02;
+        }
         const lookahead = 0.12;
         while (metroState.nextNoteTime < ctx.currentTime + lookahead) {
           const subdiv = metroState.subdiv;
@@ -2330,7 +2707,7 @@
         }
       }
 
-      function toggleMetronome() {
+      async function toggleMetronome() {
         const btn = document.getElementById('metroToggleBtn');
         const pill = document.getElementById('headerMetroPill');
         const tabDot = document.getElementById('tabDotMetro');
@@ -2351,10 +2728,12 @@
           document.getElementById('hudMetroPill').classList.remove('inline-flex');
           tabDot.classList.add('hidden');
         } else {
-          const ctx = getAudioContext();
+          // Synchronously unlock inside user tap, then await resume before scheduling
+          const ctx = await ensureAudioRunning(tunerState.running || recState.recording);
           metroState.running = true;
           metroState.currentSubBeat = 0;
-          metroState.nextNoteTime = ctx.currentTime + 0.04;
+          metroState.nextNoteTime = ctx.currentTime + 0.03;
+          metroScheduler(); // Schedule beat 1 immediately inside gesture flow
           metroState.timerId = setInterval(metroScheduler, 25);
 
           btn.innerHTML = '<i data-lucide="square" class="w-4 h-4"></i><span>ストップ</span>';
@@ -2548,6 +2927,8 @@
 
           const audio = document.createElement('audio');
           audio.controls = true;
+          audio.setAttribute('playsinline', '');
+          audio.setAttribute('webkit-playsinline', '');
           audio.src = take.url;
           audio.loop = take.loop;
           audio.playbackRate = recState.playbackSpeed;
@@ -2573,7 +2954,7 @@
 
           const dlBtn = document.createElement('a');
           dlBtn.href = take.url;
-          dlBtn.download = take.name.replace(/[^\w\u3040-\u30ff\u4e00-\u9faf]+/g, '_') + '.webm';
+          dlBtn.download = take.name.replace(/[^\w\u3040-\u30ff\u4e00-\u9faf]+/g, '_') + (take.ext || '.m4a');
           dlBtn.className = 'p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-indigo-600 transition';
           dlBtn.title = '音声をダウンロード';
           dlBtn.innerHTML = '<i data-lucide="download" class="w-3.5 h-3.5"></i>';
@@ -2640,6 +3021,8 @@
           clearInterval(recState.timerInterval);
           if (recState.rafId) cancelAnimationFrame(recState.rafId);
           if (recState.stream) recState.stream.getTracks().forEach((t) => t.stop());
+          recState.stream = null;
+          if (!tunerState.running) setIosAudioSession('playback');
           drawIdleWave();
 
           label.textContent = '録音を開始';
@@ -2664,13 +3047,31 @@
           recState.stream = stream;
           recState.chunks = [];
 
-          const ctx = getAudioContext();
+          const ctx = await ensureAudioRunning(true);
           const src = ctx.createMediaStreamSource(stream);
           recState.analyser = ctx.createAnalyser();
           recState.analyser.fftSize = 512;
           src.connect(recState.analyser);
 
-          const recorder = new MediaRecorder(stream);
+          // Pick best MIME type per OS (iOS/macOS Safari -> audio/mp4, Chrome/Edge/Android -> audio/webm)
+          const mimeCandidates = [
+            'audio/mp4',
+            'audio/webm;codecs=opus',
+            'audio/webm',
+            'audio/ogg;codecs=opus'
+          ];
+          let chosenMime = '';
+          if (typeof MediaRecorder.isTypeSupported === 'function') {
+            for (const m of mimeCandidates) {
+              if (MediaRecorder.isTypeSupported(m)) {
+                chosenMime = m;
+                break;
+              }
+            }
+          }
+          const recorder = chosenMime
+            ? new MediaRecorder(stream, { mimeType: chosenMime })
+            : new MediaRecorder(stream);
           recState.mediaRecorder = recorder;
           recState.startTime = Date.now();
 
@@ -2679,8 +3080,11 @@
           };
 
           recorder.onstop = () => {
+            if (recState.chunks.length === 0) return;
             const elapsedSec = Math.max(1, Math.round((Date.now() - recState.startTime) / 1000));
-            const blob = new Blob(recState.chunks, { type: recorder.mimeType || 'audio/webm' });
+            const actualMime = recorder.mimeType || chosenMime || 'audio/mp4';
+            const ext = actualMime.includes('mp4') ? '.m4a' : (actualMime.includes('ogg') ? '.ogg' : '.webm');
+            const blob = new Blob(recState.chunks, { type: actualMime });
             const url = URL.createObjectURL(blob);
             const now = new Date();
             const hhmm = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
@@ -2689,6 +3093,7 @@
               name: 'テイク ' + (recState.takes.length + 1) + ' (' + hhmm + ')',
               durationText: formatTime(elapsedSec),
               url,
+              ext,
               loop: false,
               audioEl: null
             });
@@ -2734,6 +3139,10 @@
       // ========================
       function init() {
         if (typeof lucide !== 'undefined') lucide.createIcons();
+        try {
+          const savedStep = Number(localStorage.getItem('orch_spread_turn_step'));
+          if (savedStep === 1 || savedStep === 2) scoreState.spreadTurnStep = savedStep;
+        } catch (e) {}
         scoreState.pages = loadAnnotationsFromStorage(scoreState.docId);
         renderBeatDots();
         updateBpmUI();
