@@ -130,7 +130,7 @@
 <body class="h-full w-full overflow-hidden select-none relative bg-[#e9edf4]">
 
   <!-- COMPACT FLOATING CORNER HUD (Shown when overlay bars are hidden so score gets 100% of screen) -->
-  <div id="compactHud" class="fixed top-2 right-2.5 z-30 flex items-center gap-1.5 transition-opacity duration-200">
+  <div id="compactHud" style="top: max(0.5rem, env(safe-area-inset-top)); right: max(0.625rem, env(safe-area-inset-right));" class="fixed z-30 flex items-center gap-1.5 transition-opacity duration-200">
     <button id="hudMetroPill" type="button" class="hidden items-center gap-1 px-2 py-1 rounded-full bg-amber-50/95 backdrop-blur border border-amber-300 text-amber-800 text-[11px] font-bold shadow-sm hover:bg-amber-100 transition">
       <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping"></span>
       <span id="hudMetroText">♩=100</span>
@@ -184,7 +184,7 @@
         </button>
 
         <!-- Open PDF / Image -->
-        <input id="fileInput" type="file" accept="application/pdf,image/*" class="hidden" />
+        <input id="fileInput" type="file" accept=".pdf,application/pdf,image/*" class="hidden" />
         <button id="openFileBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white text-xs font-medium shadow-sm transition">
           <i data-lucide="file-up" class="w-3.5 h-3.5"></i>
           <span>PDFを開く</span>
@@ -425,7 +425,7 @@
 
   <!-- SLIDE-OVER DRAWER: PRACTICE TOOLS (Hidden until invoked on ALL screen sizes) -->
   <div id="drawerBackdrop" class="hidden fixed inset-0 bg-slate-900/30 z-40 transition-opacity"></div>
-  <aside id="toolsSidebar" class="fixed right-0 top-0 bottom-0 w-[320px] sm:w-[360px] bg-white border-l border-slate-200 flex flex-col shrink-0 z-50 transform translate-x-full transition-transform duration-200 shadow-2xl">
+  <aside id="toolsSidebar" class="fixed right-0 top-0 bottom-0 w-[min(92vw,360px)] bg-white border-l border-slate-200 flex flex-col shrink-0 z-50 transform translate-x-full transition-transform duration-200 shadow-2xl">
 
       <!-- Drawer Header -->
       <div class="px-3.5 py-2 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
@@ -727,7 +727,8 @@
       }
 
       function getAudioContext(preferMicSession) {
-        setIosAudioSession(preferMicSession ? 'play-and-record' : 'playback');
+        // Keep iOS audioSession compatible with both playback and microphone capture ('auto')
+        if (preferMicSession) setIosAudioSession('auto');
         if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
           const AC = window.AudioContext || window.webkitAudioContext;
           sharedAudioCtx = new AC();
@@ -2419,7 +2420,7 @@
           if (tunerState.rafId) cancelAnimationFrame(tunerState.rafId);
           if (tunerState.stream) tunerState.stream.getTracks().forEach((t) => t.stop());
           tunerState.stream = null;
-          if (!recState.recording) setIosAudioSession('playback');
+          if (!recState.recording) setIosAudioSession('auto');
           tunerState.smoothFreq = null;
           btn.innerHTML = '<i data-lucide="mic" class="w-4 h-4"></i><span>チューナーを開始</span>';
           btn.classList.replace('bg-rose-600', 'bg-indigo-500');
@@ -3022,7 +3023,7 @@
           if (recState.rafId) cancelAnimationFrame(recState.rafId);
           if (recState.stream) recState.stream.getTracks().forEach((t) => t.stop());
           recState.stream = null;
-          if (!tunerState.running) setIosAudioSession('playback');
+          if (!tunerState.running) setIosAudioSession('auto');
           drawIdleWave();
 
           label.textContent = '録音を開始';
@@ -3040,9 +3041,13 @@
         }
 
         try {
+          if (tunerState.running) {
+            await toggleTuner();
+          }
           if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
             throw new Error('お使いのブラウザ環境では録音機能（MediaRecorder / マイク）が利用できません。');
           }
+          setIosAudioSession('auto');
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           recState.stream = stream;
           recState.chunks = [];
@@ -3053,11 +3058,11 @@
           recState.analyser.fftSize = 512;
           src.connect(recState.analyser);
 
-          // Pick best MIME type per OS (iOS/macOS Safari -> audio/mp4, Chrome/Edge/Android -> audio/webm)
+          // Pick best native MIME type per OS (Chrome/Edge/Android/Chromebook -> audio/webm;codecs=opus, iPad/iPhone Safari -> audio/mp4)
           const mimeCandidates = [
-            'audio/mp4',
             'audio/webm;codecs=opus',
             'audio/webm',
+            'audio/mp4',
             'audio/ogg;codecs=opus'
           ];
           let chosenMime = '';
