@@ -493,6 +493,12 @@
                 <div id="tunerNeedle" class="tuner-needle absolute top-0.5 bottom-0.5 w-2.5 rounded-full bg-slate-400 -translate-x-1/2 left-1/2 shadow"></div>
               </div>
               <p id="tunerHint" class="text-center text-xs font-semibold mt-2 text-slate-400 h-4">マイクをONにして音を出してください</p>
+              <div class="mt-2 flex items-center gap-2">
+                <span class="text-[10px] text-slate-500 shrink-0">入力</span>
+                <div class="flex-1 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div id="tunerLevelBar" class="h-full w-0 bg-emerald-400 rounded-full transition-all duration-75"></div>
+                </div>
+              </div>
             </div>
 
             <button id="tunerToggleBtn" type="button" class="mt-3 w-full py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 active:scale-[0.99] text-white text-sm font-bold flex items-center justify-center gap-2 shadow transition">
@@ -2240,12 +2246,15 @@
         running: false,
         a4: 442,
         transpose: 0,
+        ctx: null,
         stream: null,
         analyser: null,
         source: null,
+        zeroGain: null,
         rafId: null,
-        buffer: new Float32Array(2048),
+        buffer: new Float32Array(4096),
         smoothFreq: null,
+        silentFrames: 0,
         toneOsc: null,
         toneGain: null,
         activeToneMidi: null
@@ -2300,58 +2309,118 @@
         });
       });
 
-      function autoCorrelate(buf, sampleRate) {
-        const SIZE = buf.length;
-        let rms = 0;
-        for (let i = 0; i < SIZE; i++) rms += buf[i] * buf[i];
-        rms = Math.sqrt(rms / SIZE);
-        if (rms < 0.012) return -1;
+      // High-accuracy Normalized Autocorrelation (NSDF) pitch detector for orchestral instruments
+      function detectPitchNSDF(buf, sampleRate) {
+        const N = buf.length;
+        let mean = 0;
+        for (let i = 0; i < N; i++) mean += buf[i];
+        mean /= N;
 
-        let r1 = 0, r2 = SIZE - 1;
-        const thres = 0.2;
-        for (let i = 0; i < SIZE / 2; i++) {
-          if (Math.abs(buf[i]) < thres) { r1 = i; break; }
+        let rmsSum = 0;
+        for (let i = 0; i < N; i++) {
+          const v = buf[i] - mean;
+          rmsSum += v * v;
         }
-        for (let i = 1; i < SIZE / 2; i++) {
-          if (Math.abs(buf[SIZE - i]) < thres) { r2 = SIZE - i; break; }
-        }
-        const trimmed = buf.slice(r1, r2);
-        const n = trimmed.length;
-        if (n < 64) return -1;
+        const rms = Math.sqrt(rmsSum / N);
+        if (rms < 0.003) return { freq: -1, rms };
 
-        const c = new Float32Array(n);
-        for (let i = 0; i < n; i++) {
-          let sum = 0;
-          for (let j = 0; j < n - i; j++) {
-            sum += trimmed[j] * trimmed[j + i];
+        const minLag = Math.max(12, Math.floor(sampleRate / 2600));
+        const maxLag = Math.min(Math.floor(N / 2), Math.ceil(sampleRate / 52));
+        const nsdf = new Float32Array(maxLag + 1);
+
+        // Compute normalized autocorrelation across musical pitch lags
+        for (let lag = minLag; lag <= maxLag; lag++) {
+          let acf = 0;
+          let m = 0;
+          const limit = N - lag;
+          for (let i = 0; i < limit; i++) {
+            const x1 = buf[i] - mean;
+            const x2 = buf[i + lag] - mean;
+            acf += x1 * x2;
+            m += x1 * x1 + x2 * x2;
           }
-          c[i] = sum;
+          nsdf[lag] = m > 0 ? (2 * acf) / m : 0;
         }
 
-        let d = 0;
-        while (d < n - 1 && c[d] > c[d + 1]) d++;
-        let maxval = -1, maxpos = -1;
-        for (let i = d; i < n; i++) {
-          if (c[i] > maxval) {
-            maxval = c[i];
-            maxpos = i;
+        // First skip the initial lag=0 positive lobe (critical for low notes like Cello/Trombone/Bassoon)
+        let startLag = minLag;
+        while (startLag <= maxLag && nsdf[startLag] > 0) {
+          startLag++;
+        }
+
+        // Find positive peaks after the first zero-crossing
+        let inPositive = false;
+        let bestLag = -1;
+        let bestVal = 0;
+        let overallMax = 0;
+        const peaks = [];
+
+        for (let lag = startLag; lag <= maxLag; lag++) {
+          const v = nsdf[lag];
+          if (v > 0) {
+            if (!inPositive) {
+              inPositive = true;
+              bestLag = lag;
+              bestVal = v;
+            } else if (v > bestVal) {
+              bestVal = v;
+              bestLag = lag;
+            }
+          } else if (inPositive) {
+            inPositive = false;
+            if (bestLag > 0) {
+              peaks.push({ lag: bestLag, val: bestVal });
+              if (bestVal > overallMax) overallMax = bestVal;
+            }
           }
         }
-        if (maxpos <= 0 || maxpos >= n - 1) return -1;
+        if (inPositive && bestLag > 0) {
+          peaks.push({ lag: bestLag, val: bestVal });
+          if (bestVal > overallMax) overallMax = bestVal;
+        }
 
-        const x1 = c[maxpos - 1], x2 = c[maxpos], x3 = c[maxpos + 1];
-        const a = (x1 + x3 - 2 * x2) / 2;
-        const b = (x3 - x1) / 2;
-        const T0 = a ? maxpos - b / (2 * a) : maxpos;
-        const freq = sampleRate / T0;
-        if (freq < 55 || freq > 2600) return -1;
-        return freq;
+        if (overallMax < 0.55 || peaks.length === 0) return { freq: -1, rms };
+
+        // Choose the first strong peak (fundamental period, avoids octave-down errors)
+        const threshold = overallMax * 0.85;
+        let chosen = peaks[0];
+        for (const pk of peaks) {
+          if (pk.val >= threshold) {
+            chosen = pk;
+            break;
+          }
+        }
+
+        const k = chosen.lag;
+        let refinedLag = k;
+        if (k > minLag && k < maxLag) {
+          const y1 = nsdf[k - 1], y2 = nsdf[k], y3 = nsdf[k + 1];
+          const denom = y1 - 2 * y2 + y3;
+          if (Math.abs(denom) > 1e-6) {
+            refinedLag = k + 0.5 * (y1 - y3) / denom;
+          }
+        }
+
+        const freq = sampleRate / refinedLag;
+        if (freq < 52 || freq > 2600) return { freq: -1, rms };
+        return { freq, rms };
       }
 
       function updateTunerLoop() {
-        if (!tunerState.running) return;
+        if (!tunerState.running || !tunerState.analyser || !tunerState.ctx) return;
+
+        if (tunerState.ctx.state !== 'running') {
+          try { tunerState.ctx.resume(); } catch (e) {}
+        }
+
         tunerState.analyser.getFloatTimeDomainData(tunerState.buffer);
-        const rawFreq = autoCorrelate(tunerState.buffer, sharedAudioCtx.sampleRate);
+        const { freq: rawFreq, rms } = detectPitchNSDF(tunerState.buffer, tunerState.ctx.sampleRate);
+
+        const levelBar = document.getElementById('tunerLevelBar');
+        if (levelBar) {
+          const pct = Math.min(100, Math.round(Math.sqrt(rms) * 260));
+          levelBar.style.width = pct + '%';
+        }
 
         const noteEl = document.getElementById('tunerNote');
         const octEl = document.getElementById('tunerOctave');
@@ -2361,9 +2430,14 @@
         const hintEl = document.getElementById('tunerHint');
 
         if (rawFreq > 0) {
-          tunerState.smoothFreq = tunerState.smoothFreq
-            ? tunerState.smoothFreq * 0.72 + rawFreq * 0.28
-            : rawFreq;
+          tunerState.silentFrames = 0;
+          // Jump immediately if note changes significantly, otherwise smooth smoothly
+          if (!tunerState.smoothFreq || Math.abs(Math.log2(rawFreq / tunerState.smoothFreq)) > 0.08) {
+            tunerState.smoothFreq = rawFreq;
+          } else {
+            tunerState.smoothFreq = tunerState.smoothFreq * 0.68 + rawFreq * 0.32;
+          }
+
           const freq = tunerState.smoothFreq;
           const exactMidi = 69 + 12 * Math.log2(freq / tunerState.a4);
           const nearestMidi = Math.round(exactMidi);
@@ -2401,9 +2475,12 @@
             hintEl.className = 'text-center text-xs font-semibold mt-2 text-amber-300 h-4';
           }
         } else {
-          tunerState.smoothFreq = null;
-          hintEl.textContent = '音を聴き取っています...';
-          hintEl.className = 'text-center text-xs font-medium mt-2 text-slate-400 h-4';
+          tunerState.silentFrames++;
+          if (tunerState.silentFrames > 18) {
+            tunerState.smoothFreq = null;
+            hintEl.textContent = '音を聴き取っています...';
+            hintEl.className = 'text-center text-xs font-medium mt-2 text-slate-400 h-4';
+          }
         }
 
         tunerState.rafId = requestAnimationFrame(updateTunerLoop);
@@ -2418,10 +2495,18 @@
         if (tunerState.running) {
           tunerState.running = false;
           if (tunerState.rafId) cancelAnimationFrame(tunerState.rafId);
+          tunerState.rafId = null;
+          try { if (tunerState.source) tunerState.source.disconnect(); } catch (e) {}
+          try { if (tunerState.analyser) tunerState.analyser.disconnect(); } catch (e) {}
+          try { if (tunerState.zeroGain) tunerState.zeroGain.disconnect(); } catch (e) {}
           if (tunerState.stream) tunerState.stream.getTracks().forEach((t) => t.stop());
+          tunerState.source = null;
+          tunerState.analyser = null;
+          tunerState.zeroGain = null;
           tunerState.stream = null;
-          if (!recState.recording) setIosAudioSession('auto');
           tunerState.smoothFreq = null;
+          const levelBar = document.getElementById('tunerLevelBar');
+          if (levelBar) levelBar.style.width = '0%';
           btn.innerHTML = '<i data-lucide="mic" class="w-4 h-4"></i><span>チューナーを開始</span>';
           btn.classList.replace('bg-rose-600', 'bg-indigo-500');
           btn.classList.replace('hover:bg-rose-500', 'hover:bg-indigo-400');
@@ -2433,19 +2518,42 @@
         }
 
         try {
+          if (recState.recording) {
+            throw new Error('録音中はチューナーを開始できません。録音を停止してからお試しください。');
+          }
           if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             throw new Error('お使いのブラウザ環境ではマイク機能が利用できません。下の「基準音を鳴らす」で耳チューニングをご利用ください。');
           }
+          setIosAudioSession('auto');
+          // Acquire mic stream first (with fallback to { audio: true } for strict mobile browsers)
+          let stream;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+            });
+          } catch (constraintErr) {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          }
+
+          // Resume AudioContext AFTER getUserMedia resolves (critical for iPadOS/iOS Safari!)
           const ctx = await ensureAudioRunning(true);
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
-          });
+          tunerState.ctx = ctx;
           tunerState.stream = stream;
           tunerState.source = ctx.createMediaStreamSource(stream);
           tunerState.analyser = ctx.createAnalyser();
-          tunerState.analyser.fftSize = 2048;
+          tunerState.analyser.fftSize = 4096;
+          tunerState.analyser.smoothingTimeConstant = 0;
+          tunerState.buffer = new Float32Array(tunerState.analyser.fftSize);
+
+          // Connect through a silent 0-gain sink to destination so WebKit/Chromium always pulls mic audio
+          tunerState.zeroGain = ctx.createGain();
+          tunerState.zeroGain.gain.value = 0;
           tunerState.source.connect(tunerState.analyser);
+          tunerState.analyser.connect(tunerState.zeroGain);
+          tunerState.zeroGain.connect(ctx.destination);
+
           tunerState.running = true;
+          tunerState.silentFrames = 0;
 
           btn.innerHTML = '<i data-lucide="square" class="w-4 h-4"></i><span>チューナーを停止</span>';
           btn.classList.replace('bg-indigo-500', 'bg-rose-600');
@@ -2481,14 +2589,13 @@
         });
       }
 
-      function playRefTone(midi, clickedBtn) {
+      async function playRefTone(midi, clickedBtn) {
         if (tunerState.activeToneMidi === midi) {
           stopRefTone();
           return;
         }
         stopRefTone();
-        const ctx = getAudioContext(false);
-        if (ctx.state !== 'running') ctx.resume();
+        const ctx = await ensureAudioRunning(false);
         const freq = tunerState.a4 * Math.pow(2, (midi - 69) / 12);
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -3016,14 +3123,20 @@
 
         if (recState.recording) {
           recState.recording = false;
-          if (recState.mediaRecorder && recState.mediaRecorder.state !== 'inactive') {
-            recState.mediaRecorder.stop();
-          }
           clearInterval(recState.timerInterval);
           if (recState.rafId) cancelAnimationFrame(recState.rafId);
-          if (recState.stream) recState.stream.getTracks().forEach((t) => t.stop());
-          recState.stream = null;
-          if (!tunerState.running) setIosAudioSession('auto');
+          try { if (recState.source) recState.source.disconnect(); } catch (e) {}
+          try { if (recState.analyser) recState.analyser.disconnect(); } catch (e) {}
+          try { if (recState.zeroGain) recState.zeroGain.disconnect(); } catch (e) {}
+          recState.source = null;
+          recState.analyser = null;
+          recState.zeroGain = null;
+          if (recState.mediaRecorder && recState.mediaRecorder.state !== 'inactive') {
+            recState.mediaRecorder.stop();
+          } else if (recState.stream) {
+            recState.stream.getTracks().forEach((t) => t.stop());
+            recState.stream = null;
+          }
           drawIdleWave();
 
           label.textContent = '録音を開始';
@@ -3054,9 +3167,14 @@
 
           const ctx = await ensureAudioRunning(true);
           const src = ctx.createMediaStreamSource(stream);
+          recState.source = src;
           recState.analyser = ctx.createAnalyser();
           recState.analyser.fftSize = 512;
+          recState.zeroGain = ctx.createGain();
+          recState.zeroGain.gain.value = 0;
           src.connect(recState.analyser);
+          recState.analyser.connect(recState.zeroGain);
+          recState.zeroGain.connect(ctx.destination);
 
           // Pick best native MIME type per OS (Chrome/Edge/Android/Chromebook -> audio/webm;codecs=opus, iPad/iPhone Safari -> audio/mp4)
           const mimeCandidates = [
@@ -3085,6 +3203,10 @@
           };
 
           recorder.onstop = () => {
+            if (recState.stream) {
+              recState.stream.getTracks().forEach((t) => t.stop());
+              recState.stream = null;
+            }
             if (recState.chunks.length === 0) return;
             const elapsedSec = Math.max(1, Math.round((Date.now() - recState.startTime) / 1000));
             const actualMime = recorder.mimeType || chosenMime || 'audio/mp4';
