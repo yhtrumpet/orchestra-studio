@@ -318,6 +318,7 @@
         <button data-stamp="V" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-bold shrink-0">V アップ</button>
         <button data-stamp="f" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-serif italic font-bold shrink-0">f</button>
         <button data-stamp="mf" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-serif italic font-bold shrink-0">mf</button>
+        <button data-stamp="mp" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-serif italic font-bold shrink-0">mp</button>
         <button data-stamp="p" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-serif italic font-bold shrink-0">p</button>
         <button data-stamp=">" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-bold shrink-0">&gt; アクセント</button>
         <button data-stamp="∨" type="button" class="stamp-choice px-2.5 py-1 rounded-md bg-white text-slate-800 border border-indigo-200 text-xs font-bold shrink-0">∨ ブレス</button>
@@ -1860,9 +1861,17 @@
         }
       }, { passive: false });
 
-      // Fast incremental pen segment renderer (avoids clearing & redrawing full canvas at 240Hz on iPad Apple Pencil!)
+      // Ultra-responsive iPad Apple Pencil & multi-OS drawing engine (zero dropped strokes!)
       let lastPenLiftTime = 0;
       let hlRedrawRafId = null;
+      let activeCanvasRect = null;
+
+      function getNormPosFast(rect, clientX, clientY) {
+        return {
+          x: Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width))),
+          y: Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)))
+        };
+      }
 
       function drawPenSegmentIncremental(slot, stroke, pPrev, pCurr) {
         const ctx = slot.annotCtx;
@@ -1876,7 +1885,7 @@
         ctx.lineWidth = Math.max(1.2, stroke.size * (w / 794));
         ctx.beginPath();
         ctx.moveTo(pPrev.x * w, pPrev.y * h);
-        if (pPrev === pCurr) {
+        if (pPrev === pCurr || (Math.abs(pCurr.x - pPrev.x) < 1e-5 && Math.abs(pCurr.y - pPrev.y) < 1e-5)) {
           ctx.lineTo(pCurr.x * w + 0.5, pCurr.y * h + 0.5);
         } else {
           ctx.lineTo(pCurr.x * w, pCurr.y * h);
@@ -1885,25 +1894,96 @@
         ctx.restore();
       }
 
-      // Attach pointer events to both page slots
+      function commitActiveStroke(finalClientX, finalClientY) {
+        if (!scoreState.isDrawing) return;
+        const slot = pageSlots[scoreState.activeSlotIdx];
+        if (scoreState.activePointerType === 'pen') {
+          lastPenLiftTime = performance.now();
+        }
+        scoreState.isDrawing = false;
+        scoreState.activePointerId = null;
+        scoreState.activePointerType = null;
+        if (hlRedrawRafId) {
+          cancelAnimationFrame(hlRedrawRafId);
+          hlRedrawRafId = null;
+        }
+        if (scoreState.activeStroke && slot && slot.pageNum) {
+          const item = scoreState.activeStroke;
+          // Capture final pointerup coordinate (critical for fast short Apple Pencil flicks with 0 pointermove events!)
+          if (typeof finalClientX === 'number' && typeof finalClientY === 'number' && (finalClientX !== 0 || finalClientY !== 0)) {
+            const rect = activeCanvasRect || slot.annotCanvas.getBoundingClientRect();
+            const endPt = getNormPosFast(rect, finalClientX, finalClientY);
+            const prev = item.points[item.points.length - 1];
+            if (!prev || Math.hypot(endPt.x - prev.x, endPt.y - prev.y) > 0.0005) {
+              item.points.push(endPt);
+              if (!item.isHighlighter && prev) {
+                drawPenSegmentIncremental(slot, item, prev, endPt);
+              }
+            }
+          }
+          getPageItems(slot.pageNum).push(item);
+          scoreState.undoHistory.push({ page: slot.pageNum, item });
+          scoreState.activeStroke = null;
+          scoreState.redoHistory = [];
+          saveAnnotationsToStorage(false);
+          if (item.isHighlighter) {
+            redrawSlotAnnotations(slot);
+          }
+        }
+        activeCanvasRect = null;
+        updateHistoryButtons();
+      }
+
+      // Global window fallback so lifting Apple Pencil off-canvas never leaves isDrawing stuck!
+      function handleGlobalPointerEnd(e) {
+        if (!scoreState.isDrawing) return;
+        if (e && e.pointerId !== undefined && e.pointerId !== scoreState.activePointerId) return;
+        commitActiveStroke(e ? e.clientX : undefined, e ? e.clientY : undefined);
+      }
+      window.addEventListener('pointerup', handleGlobalPointerEnd);
+      window.addEventListener('pointercancel', handleGlobalPointerEnd);
+
+      // Attach pointer & touch events to both page slots
       pageSlots.forEach((slot, slotIdx) => {
         const canvas = slot.annotCanvas;
 
+        // Block iPadOS Safari Scribble / text-selection / gesture hijacking on touchstart/touchmove in writing modes!
+        canvas.addEventListener('touchstart', (e) => {
+          if (scoreState.tool !== 'pan' && e.touches.length === 1) {
+            e.preventDefault();
+          }
+        }, { passive: false });
+        canvas.addEventListener('touchmove', (e) => {
+          if (scoreState.tool !== 'pan' && e.touches.length === 1) {
+            e.preventDefault();
+          }
+        }, { passive: false });
+
         canvas.addEventListener('pointerdown', (e) => {
           if (scoreState.tool === 'pan' || !slot.pageNum) return;
-          // If already drawing a stroke (e.g. Apple Pencil down), ignore secondary/palm touches!
-          if (scoreState.isDrawing) return;
-          // Ignore 2-finger pinch gestures so zooming while writing never draws stray lines
-          if (pinchState.active || (e.pointerType === 'touch' && activeTouchPointers.size >= 2)) return;
-          // Brief palm rejection right after lifting Apple Pencil (500ms)
-          if (e.pointerType === 'touch' && (performance.now() - lastPenLiftTime) < 500) return;
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+          if (e.pointerType === 'pen') {
+            // Never drop an Apple Pencil stroke: if a previous stroke wasn't closed yet, commit it immediately!
+            if (scoreState.isDrawing) {
+              commitActiveStroke();
+            }
+          } else {
+            // Ignore secondary/palm touches while already drawing
+            if (scoreState.isDrawing) return;
+            // Ignore 2-finger pinch gestures so zooming while writing never draws stray lines
+            if (pinchState.active || (e.pointerType === 'touch' && activeTouchPointers.size >= 2)) return;
+            // Brief palm rejection right after lifting Apple Pencil (500ms)
+            if (e.pointerType === 'touch' && (performance.now() - lastPenLiftTime) < 500) return;
+          }
 
           e.preventDefault();
           try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
           scoreState.activeSlotIdx = slotIdx;
           scoreState.activePointerId = e.pointerId;
           scoreState.activePointerType = e.pointerType;
-          const pos = getNormPos(canvas, e);
+          activeCanvasRect = canvas.getBoundingClientRect();
+          const pos = getNormPosFast(activeCanvasRect, e.clientX, e.clientY);
 
           if (scoreState.tool === 'pen' || scoreState.tool === 'highlighter') {
             scoreState.isDrawing = true;
@@ -1931,14 +2011,15 @@
             getPageItems(slot.pageNum).push(item);
             scoreState.undoHistory.push({ page: slot.pageNum, item });
             scoreState.redoHistory = [];
-            saveAnnotationsToStorage();
+            saveAnnotationsToStorage(false);
             redrawAllAnnotations();
           } else if (scoreState.tool === 'text') {
-            scoreState.pendingTextTarget = { pageNum: slot.pageNum, x: pos.x, y: pos.y };
+            const fullPos = getNormPos(canvas, e);
+            scoreState.pendingTextTarget = { pageNum: slot.pageNum, x: fullPos.x, y: fullPos.y };
             const box = document.getElementById('textInputBox');
             const boxW = 220;
-            const clampedLeft = Math.max(8, Math.min(spreadWrapper.clientWidth - boxW, pos.wrapX));
-            const clampedTop = Math.max(8, Math.min(spreadWrapper.clientHeight - 48, pos.wrapY - 18));
+            const clampedLeft = Math.max(8, Math.min(spreadWrapper.clientWidth - boxW, fullPos.wrapX));
+            const clampedTop = Math.max(8, Math.min(spreadWrapper.clientHeight - 48, fullPos.wrapY - 18));
             box.style.left = clampedLeft + 'px';
             box.style.top = clampedTop + 'px';
             box.classList.remove('hidden');
@@ -1957,19 +2038,28 @@
           if (pinchState.active && scoreState.activePointerType !== 'pen') return;
           e.preventDefault();
 
-          // Read coalesced high-frequency events (captures every 120Hz/240Hz Apple Pencil sample!)
-          const events = (typeof e.getCoalescedEvents === 'function') ? e.getCoalescedEvents() : [e];
-          const sampleList = events.length > 0 ? events : [e];
+          const rect = activeCanvasRect || canvas.getBoundingClientRect();
+          // Safely read coalesced events (guards against WebKit's occasional 0,0 coalesced sample)
+          let rawList = (typeof e.getCoalescedEvents === 'function') ? e.getCoalescedEvents() : null;
+          let sampleList = [];
+          if (rawList && rawList.length > 0) {
+            for (let i = 0; i < rawList.length; i++) {
+              if (rawList[i].clientX !== 0 || rawList[i].clientY !== 0) {
+                sampleList.push(rawList[i]);
+              }
+            }
+          }
+          if (sampleList.length === 0) sampleList = [e];
 
           if (scoreState.tool === 'eraser') {
-            const pos = getNormPos(canvas, sampleList[sampleList.length - 1]);
+            const last = sampleList[sampleList.length - 1];
+            const pos = getNormPosFast(rect, last.clientX, last.clientY);
             eraseNear(slot.pageNum, pos.x, pos.y);
           } else if (scoreState.activeStroke) {
             const pts = scoreState.activeStroke.points;
             for (let i = 0; i < sampleList.length; i++) {
-              const pos = getNormPos(canvas, sampleList[i]);
+              const pt = getNormPosFast(rect, sampleList[i].clientX, sampleList[i].clientY);
               const prev = pts[pts.length - 1];
-              const pt = { x: pos.x, y: pos.y };
               pts.push(pt);
               if (!scoreState.activeStroke.isHighlighter) {
                 drawPenSegmentIncremental(slot, scoreState.activeStroke, prev, pt);
@@ -1983,36 +2073,6 @@
             }
           }
         });
-
-        function finishPointer(e) {
-          if (!scoreState.isDrawing || scoreState.activeSlotIdx !== slotIdx) return;
-          if (e && e.pointerId !== undefined && e.pointerId !== scoreState.activePointerId) return;
-          if (scoreState.activePointerType === 'pen') {
-            lastPenLiftTime = performance.now();
-          }
-          scoreState.isDrawing = false;
-          scoreState.activePointerId = null;
-          scoreState.activePointerType = null;
-          if (hlRedrawRafId) {
-            cancelAnimationFrame(hlRedrawRafId);
-            hlRedrawRafId = null;
-          }
-          if (scoreState.activeStroke && slot.pageNum) {
-            const item = scoreState.activeStroke;
-            getPageItems(slot.pageNum).push(item);
-            scoreState.undoHistory.push({ page: slot.pageNum, item });
-            scoreState.activeStroke = null;
-            scoreState.redoHistory = [];
-            saveAnnotationsToStorage(false);
-            if (item.isHighlighter) {
-              redrawSlotAnnotations(slot);
-            }
-          }
-          updateHistoryButtons();
-        }
-
-        canvas.addEventListener('pointerup', finishPointer);
-        canvas.addEventListener('pointercancel', finishPointer);
       });
 
       // Text Note Popover Actions
