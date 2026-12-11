@@ -79,7 +79,7 @@
       cursor: cell;
     }
     .annot-canvas.pan-active {
-      touch-action: pan-y;
+      touch-action: pan-x pan-y;
       cursor: pointer;
     }
 
@@ -150,6 +150,17 @@
     <button id="hudOpenMenuBtn" type="button" title="メニュー・ツールバーを表示（中央タップでも切替）" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-slate-900/85 hover:bg-slate-900 backdrop-blur text-white text-xs font-semibold shadow-md transition">
       <i data-lucide="panel-top" class="w-3.5 h-3.5"></i>
       <span>メニュー</span>
+    </button>
+  </div>
+
+  <!-- COMPACT FLOATING ZOOM PILL (Bottom-left; shown when zoomed in or writing so zoom never blocks writing) -->
+  <div id="floatingZoomHud" style="bottom: max(0.5rem, env(safe-area-inset-bottom)); left: max(0.625rem, env(safe-area-inset-left));" class="hidden fixed z-20 items-center gap-0.5 px-1.5 py-1 rounded-full bg-white/92 backdrop-blur border border-slate-300/80 shadow-md transition-opacity duration-200">
+    <button id="floatZoomOutBtn" type="button" title="縮小" class="w-7 h-7 rounded-full hover:bg-slate-100 active:bg-slate-200 text-slate-700 flex items-center justify-center transition">
+      <i data-lucide="minus" class="w-3.5 h-3.5"></i>
+    </button>
+    <button id="floatZoomResetBtn" type="button" title="タップで画面サイズに戻す" class="px-1.5 py-0.5 rounded-full hover:bg-indigo-50 text-[11px] font-bold text-slate-800 min-w-[44px] text-center transition">100%</button>
+    <button id="floatZoomInBtn" type="button" title="拡大" class="w-7 h-7 rounded-full hover:bg-slate-100 active:bg-slate-200 text-slate-700 flex items-center justify-center transition">
+      <i data-lucide="plus" class="w-3.5 h-3.5"></i>
     </button>
   </div>
 
@@ -304,7 +315,7 @@
 
   <!-- FULL-SCREEN SCORE VIEWPORT (100vw x 100vh for maximum sheet music size) -->
   <main class="fixed inset-0 z-10 flex flex-col">
-    <div id="scoreViewport" class="flex-1 overflow-auto p-1 sm:p-1.5 flex justify-center items-center relative bg-[#e9edf4]">
+    <div id="scoreViewport" class="flex-1 overflow-auto p-1 sm:p-1.5 flex relative bg-[#e9edf4]">
         <!-- Subtle Page-Turn Visual Feedback Badges -->
         <div id="turnFlashLeft" class="hidden fixed left-6 top-1/2 -translate-y-1/2 z-30 pointer-events-none w-14 h-14 rounded-full bg-indigo-600/80 text-white flex items-center justify-center shadow-lg">
           <i data-lucide="chevron-left" class="w-8 h-8"></i>
@@ -1402,7 +1413,10 @@
         jumpInp.max = String(scoreState.totalPages);
         document.getElementById('pageJumpMaxLabel').textContent = '/ ' + scoreState.totalPages + ' ページ';
         document.getElementById('jumpPopLastBtn').textContent = '最後のページ (' + scoreState.totalPages + ')';
-        zoomLabel.textContent = Math.round(scoreState.scale * 100) + '%';
+        const zoomPctTxt = Math.round(scoreState.scale * 100) + '%';
+        zoomLabel.textContent = zoomPctTxt;
+        document.getElementById('floatZoomResetBtn').textContent = zoomPctTxt;
+        updateFloatingZoomHud();
         docNameLabel.textContent = scoreState.docTitle;
       }
 
@@ -1455,12 +1469,154 @@
         }
       }
 
+      // Track multi-touch pointers so 2-finger pinch-zoom & 2-finger pan work seamlessly even while writing!
+      const activeTouchPointers = new Map();
+      const pinchState = {
+        active: false,
+        startDist: 0,
+        startScale: 1,
+        startMidX: 0,
+        startMidY: 0,
+        startScrollLeft: 0,
+        startScrollTop: 0,
+        pendingScale: 1
+      };
+
+      function updateFloatingZoomHud() {
+        const hud = document.getElementById('floatingZoomHud');
+        if (!hud) return;
+        const isZoomed = scoreState.fitMode === 'manual';
+        const isWriting = scoreState.tool !== 'pan';
+        const show = (isZoomed || isWriting) && !barsVisible;
+        hud.classList.toggle('hidden', !show);
+        hud.classList.toggle('flex', show);
+      }
+
+      function applyZoomCentered(newScale, clientX, clientY) {
+        const clamped = Math.max(0.35, Math.min(3.0, Math.round(newScale * 100) / 100));
+        if (Math.abs(clamped - scoreState.scale) < 0.005) return;
+
+        const vpRect = scoreViewport.getBoundingClientRect();
+        const anchorX = (clientX !== undefined ? clientX - vpRect.left : vpRect.width / 2);
+        const anchorY = (clientY !== undefined ? clientY - vpRect.top : vpRect.height / 2);
+        const contentX = scoreViewport.scrollLeft + anchorX;
+        const contentY = scoreViewport.scrollTop + anchorY;
+        const ratio = clamped / scoreState.scale;
+
+        scoreState.fitMode = 'manual';
+        scoreState.scale = clamped;
+        renderCurrentView().then(() => {
+          scoreViewport.scrollLeft = Math.max(0, contentX * ratio - anchorX);
+          scoreViewport.scrollTop = Math.max(0, contentY * ratio - anchorY);
+        });
+      }
+
+      function cancelActiveDrawingForPinch() {
+        if (scoreState.isDrawing) {
+          scoreState.isDrawing = false;
+          scoreState.activeStroke = null;
+          redrawAllAnnotations();
+        }
+      }
+
+      // Global multi-touch pinch-zoom + 2-finger pan on scoreViewport (works in ALL tool modes!)
+      scoreViewport.addEventListener('pointerdown', (e) => {
+        if (e.pointerType !== 'touch') return;
+        activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (activeTouchPointers.size === 2) {
+          cancelActiveDrawingForPinch();
+          const pts = Array.from(activeTouchPointers.values());
+          pinchState.active = true;
+          pinchState.startDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+          pinchState.startScale = scoreState.scale;
+          pinchState.pendingScale = scoreState.scale;
+          pinchState.startMidX = (pts[0].x + pts[1].x) / 2;
+          pinchState.startMidY = (pts[0].y + pts[1].y) / 2;
+          pinchState.startScrollLeft = scoreViewport.scrollLeft;
+          pinchState.startScrollTop = scoreViewport.scrollTop;
+          spreadWrapper.style.transformOrigin = '0 0';
+        }
+      }, true);
+
+      scoreViewport.addEventListener('pointermove', (e) => {
+        if (e.pointerType !== 'touch' || !activeTouchPointers.has(e.pointerId)) return;
+        activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pinchState.active && activeTouchPointers.size === 2) {
+          e.preventDefault();
+          const pts = Array.from(activeTouchPointers.values());
+          const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+          const midX = (pts[0].x + pts[1].x) / 2;
+          const midY = (pts[0].y + pts[1].y) / 2;
+          const nextScale = Math.max(0.35, Math.min(3.0, pinchState.startScale * (dist / pinchState.startDist)));
+          pinchState.pendingScale = nextScale;
+          const visualRatio = nextScale / pinchState.startScale;
+
+          // Smooth 60fps visual zoom + 2-finger pan
+          spreadWrapper.style.transform = 'scale(' + visualRatio.toFixed(4) + ')';
+          const panDx = pinchState.startMidX - midX;
+          const panDy = pinchState.startMidY - midY;
+          scoreViewport.scrollLeft = Math.max(0, pinchState.startScrollLeft + panDx);
+          scoreViewport.scrollTop = Math.max(0, pinchState.startScrollTop + panDy);
+
+          const pctTxt = Math.round(nextScale * 100) + '%';
+          zoomLabel.textContent = pctTxt;
+          document.getElementById('floatZoomResetBtn').textContent = pctTxt;
+        }
+      }, { passive: false, capture: true });
+
+      function endTouchPointer(e) {
+        if (e.pointerType !== 'touch') return;
+        activeTouchPointers.delete(e.pointerId);
+        if (pinchState.active && activeTouchPointers.size < 2) {
+          pinchState.active = false;
+          spreadWrapper.style.transform = '';
+          const finalScale = Math.round(pinchState.pendingScale * 100) / 100;
+          if (Math.abs(finalScale - scoreState.scale) >= 0.01) {
+            applyZoomCentered(finalScale, pinchState.startMidX, pinchState.startMidY);
+          }
+        }
+      }
+      scoreViewport.addEventListener('pointerup', endTouchPointer, true);
+      scoreViewport.addEventListener('pointercancel', endTouchPointer, true);
+
+      // Trackpad pinch & Ctrl+Wheel zoom (Windows / Mac / Chromebook)
+      let wheelZoomTimer = null;
+      scoreViewport.addEventListener('wheel', (e) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        const nextScale = Math.max(0.35, Math.min(3.0, scoreState.scale * factor));
+        const vpRect = scoreViewport.getBoundingClientRect();
+        const anchorX = e.clientX - vpRect.left;
+        const anchorY = e.clientY - vpRect.top;
+        const contentX = scoreViewport.scrollLeft + anchorX;
+        const contentY = scoreViewport.scrollTop + anchorY;
+        const ratio = nextScale / scoreState.scale;
+
+        scoreState.fitMode = 'manual';
+        scoreState.scale = Math.round(nextScale * 100) / 100;
+        const pctTxt = Math.round(scoreState.scale * 100) + '%';
+        zoomLabel.textContent = pctTxt;
+        document.getElementById('floatZoomResetBtn').textContent = pctTxt;
+        updateFloatingZoomHud();
+
+        clearTimeout(wheelZoomTimer);
+        wheelZoomTimer = setTimeout(() => {
+          renderCurrentView().then(() => {
+            scoreViewport.scrollLeft = Math.max(0, contentX * ratio - anchorX);
+            scoreViewport.scrollTop = Math.max(0, contentY * ratio - anchorY);
+          });
+        }, 45);
+      }, { passive: false });
+
       // Attach pointer events to both page slots
       pageSlots.forEach((slot, slotIdx) => {
         const canvas = slot.annotCanvas;
 
         canvas.addEventListener('pointerdown', (e) => {
           if (scoreState.tool === 'pan' || !slot.pageNum) return;
+          // Ignore 2-finger pinch gestures so zooming while writing never draws stray lines
+          if (pinchState.active || (e.pointerType === 'touch' && activeTouchPointers.size >= 2)) return;
           e.preventDefault();
           try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
           scoreState.activeSlotIdx = slotIdx;
@@ -1509,7 +1665,7 @@
         });
 
         canvas.addEventListener('pointermove', (e) => {
-          if (!scoreState.isDrawing || scoreState.activeSlotIdx !== slotIdx || !slot.pageNum) return;
+          if (pinchState.active || !scoreState.isDrawing || scoreState.activeSlotIdx !== slotIdx || !slot.pageNum) return;
           e.preventDefault();
           const pos = getNormPos(canvas, e);
           if (scoreState.tool === 'eraser') {
@@ -1597,6 +1753,7 @@
         if (toolName === 'highlighter' && scoreState.color === '#334155') {
           setColor('#eab308');
         }
+        updateFloatingZoomHud();
       }
 
       document.querySelectorAll('.tool-btn').forEach((btn) => {
@@ -1961,8 +2118,10 @@
         const dt = performance.now() - touchNavStart.time;
         touchNavStart = null;
 
-        // Horizontal swipe (left = next page, right = prev page)
-        if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 600) {
+        if (pinchState.active) return;
+        // Horizontal swipe (only when not zoomed in horizontally, so zoomed score can pan freely)
+        const canHorizScroll = scoreViewport.scrollWidth > scoreViewport.clientWidth + 8;
+        if (!canHorizScroll && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 600) {
           if (dx < 0) goToNextPage(true);
           else goToPrevPage(true);
           return;
@@ -1987,18 +2146,25 @@
       });
 
       document.getElementById('zoomInBtn').addEventListener('click', () => {
-        scoreState.fitMode = 'manual';
-        scoreState.scale = Math.min(2.4, Math.round((scoreState.scale + 0.15) * 100) / 100);
-        renderCurrentView();
+        applyZoomCentered(scoreState.scale + 0.2);
       });
 
       document.getElementById('zoomOutBtn').addEventListener('click', () => {
-        scoreState.fitMode = 'manual';
-        scoreState.scale = Math.max(0.35, Math.round((scoreState.scale - 0.15) * 100) / 100);
-        renderCurrentView();
+        applyZoomCentered(scoreState.scale - 0.2);
       });
 
       document.getElementById('zoomFitBtn').addEventListener('click', () => {
+        scoreState.fitMode = 'auto';
+        renderCurrentView();
+      });
+
+      document.getElementById('floatZoomInBtn').addEventListener('click', () => {
+        applyZoomCentered(scoreState.scale + 0.25);
+      });
+      document.getElementById('floatZoomOutBtn').addEventListener('click', () => {
+        applyZoomCentered(scoreState.scale - 0.25);
+      });
+      document.getElementById('floatZoomResetBtn').addEventListener('click', () => {
         scoreState.fitMode = 'auto';
         renderCurrentView();
       });
@@ -2168,6 +2334,7 @@
         compactHud.classList.toggle('opacity-0', show);
         compactHud.classList.toggle('pointer-events-none', show);
         compactPageBadge.classList.toggle('opacity-0', show);
+        updateFloatingZoomHud();
       }
 
       function toggleOverlayBars() {
